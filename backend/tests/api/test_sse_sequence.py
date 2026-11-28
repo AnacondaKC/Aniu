@@ -34,15 +34,17 @@ async def test_stream_hub_assigns_monotonic_event_seq() -> None:
     second = subscription.queue.get_nowait()
     third = subscription.queue.get_nowait()
 
-    assert first["kind"] == "checkpoint"
-    assert first["event_seq"] == 1
-    assert second["kind"] == "trace_delta"
-    assert second["event_seq"] == 2
-    assert third["event_seq"] == 3
-    assert {first["stream_id"], second["stream_id"], third["stream_id"]} == {
-        subscription.stream_id
-    }
-    assert hub.current_seq(42) == 3
+    assert first.message["kind"] == "checkpoint"
+    assert first.message["event_seq"] == 1
+    assert second.message["kind"] == "trace_delta"
+    assert second.message["event_seq"] == 2
+    assert third.message["event_seq"] == 3
+    assert {
+        first.message["stream_id"],
+        second.message["stream_id"],
+        third.message["stream_id"],
+    } == {subscription.stream_id}
+    assert (await hub.subscribe_run(42)).event_seq == 3
 
 
 @pytest.mark.asyncio
@@ -59,9 +61,11 @@ async def test_terminal_snapshot_and_finish_run_publish_only_once() -> None:
 
     assert finished == published
     assert subscription.queue.empty()
-    assert hub.current_seq(101) == 1
+    observed = await hub.subscribe_run(101)
+    assert observed.event_seq == 1
+    await hub.unsubscribe_run(101, observed.queue)
     await hub.unsubscribe_run(101, subscription.queue)
-    assert hub.current_seq(101) == 0
+    assert (await hub.subscribe_run(101)).event_seq == 0
 
 
 @pytest.mark.asyncio
@@ -76,7 +80,7 @@ async def test_stream_hub_skips_unobserved_run_deltas() -> None:
         delta="not observed",
     )
 
-    assert hub.current_seq(99) == 0
+    assert (await hub.subscribe_run(99)).event_seq == 0
 
 
 @pytest.mark.asyncio
@@ -93,9 +97,10 @@ async def test_stream_hub_releases_terminal_run_replay_state() -> None:
 
     await hub.publish_snapshot(98, {"run_id": 98, "status": "COMPLETED"})
 
-    assert hub.current_seq(98) == 2
+    observed = await hub.subscribe_run(98)
+    assert observed.event_seq == 2
+    await hub.unsubscribe_run(98, observed.queue)
     await hub.unsubscribe_run(98, subscription.queue)
-    assert hub.current_seq(98) == 0
 
     resumed = await hub.subscribe_run(
         98,
@@ -136,15 +141,16 @@ async def test_terminal_checkpoint_follows_replay_with_a_new_sequence() -> None:
         97, snapshot={"run_id": 97, "status": "COMPLETED"}
     )
 
-    assert [message["event_seq"] for message in resumed.replay] == [1, 2]
+    assert [frame.message["event_seq"] for frame in resumed.replay] == [1, 2]
     assert checkpoint is not None
-    assert checkpoint["stream_id"] == resumed.stream_id
-    assert checkpoint["event_seq"] == 3
+    assert checkpoint.message["stream_id"] == resumed.stream_id
+    assert checkpoint.message["event_seq"] == 3
 
 
 @pytest.mark.asyncio
-async def test_finish_run_broadcasts_terminal_checkpoint_to_existing_subscribers(
-) -> None:
+async def test_finish_run_broadcasts_terminal_checkpoint_to_existing_subscribers() -> (
+    None
+):
     hub = StreamHub()
     first = await hub.subscribe_run(96)
     second = await hub.subscribe_run(96)
@@ -223,7 +229,7 @@ async def test_stream_hub_preserves_large_utf8_delta() -> None:
         delta=delta,
     )
 
-    assert subscription.queue.get_nowait()["delta"] == delta
+    assert subscription.queue.get_nowait().message["delta"] == delta
 
 
 @pytest.mark.asyncio
@@ -244,7 +250,9 @@ async def test_concurrent_publish_keeps_queue_in_sequence_order() -> None:
         )
     )
 
-    received = [subscription.queue.get_nowait()["event_seq"] for _ in range(100)]
+    received = [
+        subscription.queue.get_nowait().message["event_seq"] for _ in range(100)
+    ]
     assert received == list(range(1, 101))
 
 
@@ -267,8 +275,8 @@ async def test_resume_replays_every_frame_after_client_watermark() -> None:
         after_seq=1,
     )
 
-    assert [message["event_seq"] for message in resumed.replay] == [2, 3, 4]
-    assert "".join(str(message["delta"]) for message in resumed.replay) == "123"
+    assert [frame.message["event_seq"] for frame in resumed.replay] == [2, 3, 4]
+    assert "".join(str(frame.message["delta"]) for frame in resumed.replay) == "123"
 
 
 @pytest.mark.asyncio

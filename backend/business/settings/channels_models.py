@@ -4,15 +4,12 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime
 
+from backend.business.shared.clock import utc_now
 from backend.llm.contracts import ModelProtocol
 from backend.llm.provider_config import ModelProviderConfig
 from backend.llm.thinking import ThinkingEffort, normalize_thinking_efforts
-
-
-def _utc_now() -> datetime:
-    return datetime.now(tz=UTC)
 
 
 def _non_empty(value: object, field_name: str) -> str:
@@ -63,8 +60,8 @@ class ModelProfile:
     sort_order: int = 0
     profile_id: int = 0
     revision: int = 0
-    created_at: datetime = field(default_factory=_utc_now)
-    updated_at: datetime = field(default_factory=_utc_now)
+    created_at: datetime = field(default_factory=utc_now)
+    updated_at: datetime = field(default_factory=utc_now)
 
     def __post_init__(self) -> None:
         self.name = _non_empty(self.name, "name")
@@ -99,8 +96,8 @@ class SelectedModel:
     thinking_efforts: tuple[ThinkingEffort, ...] = ()
     sort_order: int = 0
     selected_model_id: int = 0
-    created_at: datetime = field(default_factory=_utc_now)
-    updated_at: datetime = field(default_factory=_utc_now)
+    created_at: datetime = field(default_factory=utc_now)
+    updated_at: datetime = field(default_factory=utc_now)
 
     def __post_init__(self) -> None:
         self.channel_profile_id = _positive(

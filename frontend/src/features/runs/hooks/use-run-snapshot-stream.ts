@@ -36,7 +36,13 @@ function pickRunSummary(detail: RunDetail): RunSummary {
   return rest;
 }
 
-export function useRunSnapshotStream(runId: number | undefined, initialSnapshot: RunDetail) {
+/** Mirror a running detail over SSE; `onConnectionChange` tells the owner when the
+ *  stream is live so it can pause fallback polling. */
+export function useRunSnapshotStream(
+  runId: number | undefined,
+  initialSnapshot: RunDetail,
+  onConnectionChange: (connected: boolean) => void,
+) {
   const queryClient = useQueryClient();
   const [boundRunId, setBoundRunId] = useState(runId);
   const [baselineTraceSeq, setBaselineTraceSeq] = useState(initialSnapshot.trace.event_seq);
@@ -190,8 +196,10 @@ export function useRunSnapshotStream(runId: number | undefined, initialSnapshot:
 
       source.onopen = () => {
         reconnectDelay = 250;
+        onConnectionChange(true);
       };
       source.onerror = () => {
+        onConnectionChange(false);
         if (terminal || source !== eventSource) {
           source.close();
           return;
@@ -266,8 +274,9 @@ export function useRunSnapshotStream(runId: number | undefined, initialSnapshot:
       }
       cancelReconnect();
       eventSource?.close();
+      onConnectionChange(false);
     };
-  }, [baselineTraceSeq, runId, queryClient]);
+  }, [baselineTraceSeq, runId, queryClient, onConnectionChange]);
 
   return { snapshot, liveStepDeltaByStepId: visibleStepDeltaByStepId };
 }

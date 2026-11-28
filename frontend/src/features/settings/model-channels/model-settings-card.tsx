@@ -24,6 +24,7 @@ import type {
   ModelsDevModel,
   SelectedModelPayload,
 } from "@/lib/api-types";
+import { getErrorMessage } from "@/lib/format";
 import { normalizeModelBaseUrl } from "@/lib/model-endpoint";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -565,7 +566,7 @@ export function ModelSettingsCard({
             });
             toast.success("已从 models.dev 填入模型参数和价格");
           } catch (error) {
-            toast.error(error instanceof Error ? error.message : "models.dev 获取失败");
+            toast.error(getErrorMessage(error, "models.dev 获取失败"));
           }
         }}
         onAddManualModel={() => {

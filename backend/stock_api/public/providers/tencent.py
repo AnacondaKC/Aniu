@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import json
+import asyncio
 import re
-from collections.abc import Mapping
-from typing import cast
 
 from backend.stock_api.public.cancellation import CancellationToken as AbortSignal
 from backend.stock_api.public.contracts import (
@@ -17,13 +15,13 @@ from backend.stock_api.public.contracts import (
     SectorRankingRequest,
     StockNewsRequest,
     StockRankingRequest,
-    market_symbol_code,
-    market_symbol_market,
 )
 from backend.stock_api.public.errors import UpstreamUnavailable
 from backend.stock_api.public.providers.base import (
     FixedPublicAdapter,
     build_url,
+    parse_quotes,
+    provider_symbol,
     public_headers,
 )
 
@@ -38,12 +36,11 @@ class TencentAdapter(FixedPublicAdapter):
         timeout_seconds: float,
         cancellation_token: AbortSignal | None,
     ) -> object:
-        symbols = ",".join(_tencent_symbol(item) for item in request.symbols)
+        symbols = ",".join(provider_symbol(item) for item in request.symbols)
         body = await self._text(
             operation=request.operation,
             endpoint="tx_realtime_quotes",
             url=f"https://qt.gtimg.cn/q={symbols}",
-            parameters={"symbols": symbols},
             timeout_seconds=timeout_seconds,
             cancellation_token=cancellation_token,
             headers=public_headers(),
@@ -66,7 +63,7 @@ class TencentAdapter(FixedPublicAdapter):
         suffix = "" if request.adjust == "none" else request.adjust
         parameter = ",".join(
             (
-                _tencent_symbol(request.symbol),
+                provider_symbol(request.symbol),
                 period,
                 request.start_date or "",
                 request.end_date or "",
@@ -82,12 +79,6 @@ class TencentAdapter(FixedPublicAdapter):
                 "/appstock/app/fqkline/get",
                 {"param": parameter},
             ),
-            parameters={
-                "symbol": _tencent_symbol(request.symbol),
-                "period": period,
-                "limit": request.limit,
-                "adjust": request.adjust,
-            },
             timeout_seconds=timeout_seconds,
             cancellation_token=cancellation_token,
         )
@@ -99,42 +90,44 @@ class TencentAdapter(FixedPublicAdapter):
         timeout_seconds: float,
         cancellation_token: AbortSignal | None,
     ) -> object:
-        symbol = _tencent_symbol(request.symbol)
-        previous_close: float | None = None
-        try:
-            quote_body = await self._text(
+        symbol = provider_symbol(request.symbol)
+
+        async def previous_close() -> float | None:
+            try:
+                quote_body = await self._text(
+                    operation=request.operation,
+                    endpoint="tx_realtime_quotes",
+                    url=f"https://qt.gtimg.cn/q={symbol}",
+                    timeout_seconds=timeout_seconds,
+                    cancellation_token=cancellation_token,
+                    headers=public_headers(),
+                    encoding="gbk",
+                )
+                quotes = _parse_quotes(quote_body)
+                if quotes:
+                    value = quotes[0].get("previous_close")
+                    return float(value) if isinstance(value, (int, float)) else None
+            except UpstreamUnavailable:
+                pass
+            return None
+
+        previous_close_value, payload = await asyncio.gather(
+            previous_close(),
+            self._success_json(
                 operation=request.operation,
-                endpoint="tx_realtime_quotes",
-                url=f"https://qt.gtimg.cn/q={symbol}",
-                parameters={"symbol": symbol},
+                endpoint="tx_intraday_trends",
+                url=build_url(
+                    "https://web.ifzq.gtimg.cn",
+                    "/appstock/app/minute/query",
+                    {"code": symbol},
+                ),
                 timeout_seconds=timeout_seconds,
                 cancellation_token=cancellation_token,
-                headers=public_headers(),
-                encoding="gbk",
-            )
-            quotes = _parse_quotes(quote_body)
-            if quotes:
-                value = quotes[0].get("previous_close")
-                previous_close = (
-                    float(value) if isinstance(value, (int, float)) else None
-                )
-        except UpstreamUnavailable:
-            pass
-        payload = await self._success_json(
-            operation=request.operation,
-            endpoint="tx_intraday_trends",
-            url=build_url(
-                "https://web.ifzq.gtimg.cn",
-                "/appstock/app/minute/query",
-                {"code": symbol},
             ),
-            parameters={"symbol": symbol},
-            timeout_seconds=timeout_seconds,
-            cancellation_token=cancellation_token,
         )
         if isinstance(payload, dict):
-            return {**payload, "previous_close": previous_close}
-        return {"payload": payload, "previous_close": previous_close}
+            return {**payload, "previous_close": previous_close_value}
+        return {"payload": payload, "previous_close": previous_close_value}
 
     async def stock_ranking(
         self,
@@ -166,7 +159,6 @@ class TencentAdapter(FixedPublicAdapter):
                 "/cgi/cgi-bin/rank/hs/getBoardRankList",
                 params,
             ),
-            parameters=params,
             timeout_seconds=timeout_seconds,
             cancellation_token=cancellation_token,
         )
@@ -193,7 +185,6 @@ class TencentAdapter(FixedPublicAdapter):
             url=build_url(
                 "https://proxy.finance.qq.com", "/cgi/cgi-bin/rank/pt/getRank", params
             ),
-            parameters=params,
             timeout_seconds=timeout_seconds,
             cancellation_token=cancellation_token,
         )
@@ -205,7 +196,7 @@ class TencentAdapter(FixedPublicAdapter):
         timeout_seconds: float,
         cancellation_token: AbortSignal | None,
     ) -> object:
-        symbol = _tencent_symbol(request.symbol)
+        symbol = provider_symbol(request.symbol)
         params = {
             "symbol": symbol,
             "n": request.limit,
@@ -219,7 +210,6 @@ class TencentAdapter(FixedPublicAdapter):
             url=build_url(
                 "https://web.ifzq.gtimg.cn", "/appstock/news/info/search", params
             ),
-            parameters=params,
             timeout_seconds=timeout_seconds,
             cancellation_token=cancellation_token,
         )
@@ -230,7 +220,6 @@ class TencentAdapter(FixedPublicAdapter):
         operation: str,
         endpoint: str,
         url: str,
-        parameters: Mapping[str, object],
         timeout_seconds: float,
         cancellation_token: AbortSignal | None,
     ) -> object:
@@ -238,7 +227,6 @@ class TencentAdapter(FixedPublicAdapter):
             operation=operation,
             endpoint=endpoint,
             url=url,
-            parameters=parameters,
             timeout_seconds=timeout_seconds,
             cancellation_token=cancellation_token,
             headers=public_headers(),
@@ -256,51 +244,50 @@ class TencentAdapter(FixedPublicAdapter):
         return payload
 
 
-def _tencent_symbol(symbol: str) -> str:
-    return f"{market_symbol_market(symbol).lower()}{market_symbol_code(symbol)}"
+_QUOTE_LINE = re.compile(r'(?:^|[\r\n])\s*v_([A-Za-z0-9_]+)="((?:\\.|[^"])*)";?')
+
+_TENCENT_QUOTE_FIELDS: tuple[tuple[str, int], ...] = (
+    ("name", 1),
+    ("code", 2),
+    ("price", 3),
+    ("previous_close", 4),
+    ("open", 5),
+    ("volume_lots", 6),
+    ("market_time", 30),
+    ("change", 31),
+    ("change_percent", 32),
+    ("high", 33),
+    ("low", 34),
+    ("amount_ten_thousand_cny", 37),
+    ("turnover_rate", 38),
+)
+_TENCENT_NUMBER_FIELDS = frozenset(
+    {
+        "price",
+        "previous_close",
+        "open",
+        "volume_lots",
+        "change",
+        "change_percent",
+        "high",
+        "low",
+        "amount_ten_thousand_cny",
+        "turnover_rate",
+    }
+)
 
 
 def _parse_quotes(source: str) -> list[dict[str, object]]:
-    quotes: list[dict[str, object]] = []
-    pattern = re.compile(r'(?:^|[\r\n])\s*v_([A-Za-z0-9_]+)="((?:\\.|[^"])*)";?')
-    for match in pattern.finditer(source):
-        encoded = match.group(2)
-        try:
-            fields = cast(str, json.loads(f'"{encoded}"')).split("~")
-        except (TypeError, ValueError, json.JSONDecodeError):
-            fields = encoded.split("~")
-        quotes.append(
-            {
-                "symbol": match.group(1),
-                "name": _field(fields, 1),
-                "code": _field(fields, 2),
-                "price": _number_field(fields, 3),
-                "previous_close": _number_field(fields, 4),
-                "open": _number_field(fields, 5),
-                "volume_lots": _number_field(fields, 6),
-                "market_time": _field(fields, 30),
-                "change": _number_field(fields, 31),
-                "change_percent": _number_field(fields, 32),
-                "high": _number_field(fields, 33),
-                "low": _number_field(fields, 34),
-                "amount_ten_thousand_cny": _number_field(fields, 37),
-                "turnover_rate": _number_field(fields, 38),
-            }
-        )
+    quotes = parse_quotes(
+        source,
+        pattern=_QUOTE_LINE,
+        separator="~",
+        fields=_TENCENT_QUOTE_FIELDS,
+        number_keys=_TENCENT_NUMBER_FIELDS,
+    )
     if not quotes:
         raise UpstreamUnavailable("腾讯财经返回了无法解析的行情文本。")
     return quotes
-
-
-def _field(values: list[str], index: int) -> str:
-    return values[index] if index < len(values) else ""
-
-
-def _number_field(values: list[str], index: int) -> float | None:
-    try:
-        return float(_field(values, index))
-    except ValueError:
-        return None
 
 
 __all__ = ["TencentAdapter"]

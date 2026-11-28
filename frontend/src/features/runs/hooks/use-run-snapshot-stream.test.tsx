@@ -68,7 +68,10 @@ function emit(source: MockEventSource | undefined, payload: object) {
 }
 
 describe("useRunSnapshotStream", () => {
+  const onConnectionChange = vi.fn();
+
   beforeEach(() => {
+    onConnectionChange.mockReset();
     MockEventSource.instances = [];
     vi.clearAllMocks();
     vi.stubGlobal("EventSource", MockEventSource);
@@ -84,9 +87,12 @@ describe("useRunSnapshotStream", () => {
     client.setQueryData(runKeys.list(0), list);
     client.setQueryData(runKeys.detail(runningDetail.run_id), runningDetail);
 
-    const { result } = renderHook(() => useRunSnapshotStream(runningDetail.run_id, runningDetail), {
-      wrapper: createWrapper(client),
-    });
+    const { result } = renderHook(
+      () => useRunSnapshotStream(runningDetail.run_id, runningDetail, onConnectionChange),
+      {
+        wrapper: createWrapper(client),
+      },
+    );
 
     act(() => {
       emit(MockEventSource.instances[0], {
@@ -120,7 +126,7 @@ describe("useRunSnapshotStream", () => {
     };
     const { result, rerender } = renderHook(
       ({ initialSnapshot }: { initialSnapshot: RunDetail }) =>
-        useRunSnapshotStream(runningDetail.run_id, initialSnapshot),
+        useRunSnapshotStream(runningDetail.run_id, initialSnapshot, onConnectionChange),
       {
         initialProps: { initialSnapshot: runningDetail },
         wrapper: createWrapper(client),
@@ -174,9 +180,12 @@ describe("useRunSnapshotStream", () => {
 
   it("reconnects with a cursor on gaps and applies every replayed delta", async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const { result } = renderHook(() => useRunSnapshotStream(runningDetail.run_id, runningDetail), {
-      wrapper: createWrapper(client),
-    });
+    const { result } = renderHook(
+      () => useRunSnapshotStream(runningDetail.run_id, runningDetail, onConnectionChange),
+      {
+        wrapper: createWrapper(client),
+      },
+    );
     const initial = MockEventSource.instances[0];
 
     act(() => {
@@ -242,9 +251,12 @@ describe("useRunSnapshotStream", () => {
 
   it("accepts a lower sequence checkpoint when the backend stream changes", async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const { result } = renderHook(() => useRunSnapshotStream(runningDetail.run_id, runningDetail), {
-      wrapper: createWrapper(client),
-    });
+    const { result } = renderHook(
+      () => useRunSnapshotStream(runningDetail.run_id, runningDetail, onConnectionChange),
+      {
+        wrapper: createWrapper(client),
+      },
+    );
     const stream = MockEventSource.instances[0];
 
     act(() => {
@@ -277,9 +289,12 @@ describe("useRunSnapshotStream", () => {
       ...runningDetail,
       trace: { ...runningDetail.trace, event_seq: 45 },
     };
-    const { result } = renderHook(() => useRunSnapshotStream(midRunDetail.run_id, midRunDetail), {
-      wrapper: createWrapper(client),
-    });
+    const { result } = renderHook(
+      () => useRunSnapshotStream(midRunDetail.run_id, midRunDetail, onConnectionChange),
+      {
+        wrapper: createWrapper(client),
+      },
+    );
     const stream = MockEventSource.instances[0];
 
     act(() => {
@@ -310,9 +325,12 @@ describe("useRunSnapshotStream", () => {
 
   it("ignores duplicate event sequences and reconnects with the latest cursor", async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const { result } = renderHook(() => useRunSnapshotStream(runningDetail.run_id, runningDetail), {
-      wrapper: createWrapper(client),
-    });
+    const { result } = renderHook(
+      () => useRunSnapshotStream(runningDetail.run_id, runningDetail, onConnectionChange),
+      {
+        wrapper: createWrapper(client),
+      },
+    );
     const stream = MockEventSource.instances[0];
 
     act(() => {
@@ -343,5 +361,23 @@ describe("useRunSnapshotStream", () => {
     expect(stream?.close).toHaveBeenCalled();
     await waitFor(() => expect(MockEventSource.instances).toHaveLength(2));
     expect(MockEventSource.instances[1]?.url).toContain("stream_id=stream-a&after_seq=1");
+  });
+
+  it("reports connection state so fallback polling can pause while the stream is open", () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderHook(
+      () => useRunSnapshotStream(runningDetail.run_id, runningDetail, onConnectionChange),
+      { wrapper: createWrapper(client) },
+    );
+
+    act(() => {
+      MockEventSource.instances[0]?.onopen?.();
+    });
+    expect(onConnectionChange).toHaveBeenLastCalledWith(true);
+
+    act(() => {
+      MockEventSource.instances[0]?.onerror?.();
+    });
+    expect(onConnectionChange).toHaveBeenLastCalledWith(false);
   });
 });

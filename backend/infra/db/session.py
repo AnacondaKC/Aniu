@@ -19,8 +19,6 @@ from sqlalchemy.ext.asyncio import (
 from backend.infra.db.migrations import upgrade_two_stage_pipeline
 from backend.infra.runtime_paths import default_database_path
 
-DEFAULT_SQLITE_PATH = default_database_path()
-
 
 def build_database_url(sqlite_path: Path | None = None) -> str:
     """Build the database URL used by the app.

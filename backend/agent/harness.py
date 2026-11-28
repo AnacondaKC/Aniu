@@ -7,12 +7,13 @@ from dataclasses import dataclass, field
 
 from backend.agent.actors.agent_loop import (
     AgentLoop,
+    _estimate_provider_request_context,
+    _estimate_summary_input_context,
     build_initial_turn_messages,
-    list_available_turn_tools,
 )
+from backend.agent.actors.tool_executor import emit_agent_event
 from backend.agent.contracts import AgentResult
 from backend.agent.events import AgentEventType
-from backend.agent.kernel.abort import throw_if_aborted
 from backend.agent.kernel.context import (
     AgentContext,
     AgentEventSink,
@@ -24,12 +25,13 @@ from backend.agent.kernel.context_compaction import compact_user_prompt
 from backend.agent.kernel.llm_runtime import generate_text_output
 from backend.agent.kernel.runtime_config import LlmRuntimeConfig
 from backend.agent.session import AgentSession
+from backend.agent.tools.definitions import list_tool_definitions
 from backend.llm import (
     AbortSignal,
     ChatMessage,
     LLMClientPort,
-    estimate_provider_request_tokens,
 )
+from backend.llm.abort import throw_if_aborted
 
 
 @dataclass(slots=True)
@@ -89,14 +91,6 @@ class _CombinedAbortSignal:
             self.external.throw_if_aborted()
 
 
-@dataclass(frozen=True, slots=True)
-class TurnSnapshot:
-    runtime: LlmRuntimeConfig
-    system_prompt: str
-    tool_registry: object | None
-    label: str
-
-
 class AgentHarness:
     """Own one transcript and execute generic model/tool turns."""
 
@@ -130,13 +124,29 @@ class AgentHarness:
     def session(self) -> AgentSession:
         return self._session
 
-    def create_turn_snapshot(self) -> TurnSnapshot:
-        return TurnSnapshot(
+    def _begin_turn(
+        self,
+        abort_signal: AbortSignal | None,
+    ) -> tuple[AgentContext, _CombinedAbortSignal]:
+        """Freeze the turn dependencies and register the active abort source."""
+
+        if self._active_abort is not None:
+            raise RuntimeError("AgentHarness is already processing")
+        internal_abort = _AbortController()
+        self._active_abort = internal_abort
+        signal = _CombinedAbortSignal(internal_abort, abort_signal)
+        context = AgentContext(
             runtime=self._runtime,
+            llm_client=self._llm_client,
             system_prompt=self._system_prompt,
             tool_registry=self._tool_registry,
+            abort_signal=signal,
+            event_sink=self._event_sink,
+            stream_sink=self._stream_sink,
+            tool_authorizer=self._tool_authorizer,
             label=self._label,
         )
+        return context, signal
 
     async def prepare_prompt(
         self,
@@ -147,55 +157,28 @@ class AgentHarness:
     ) -> str:
         """Compact an oversized stage handoff before its first model request."""
 
-        if self._active_abort is not None:
-            raise RuntimeError("AgentHarness is already processing")
-        snapshot = self.create_turn_snapshot()
-        internal_abort = _AbortController()
-        self._active_abort = internal_abort
-        signal = _CombinedAbortSignal(internal_abort, abort_signal)
-        context = AgentContext(
-            runtime=snapshot.runtime,
-            llm_client=self._llm_client,
-            system_prompt=snapshot.system_prompt,
-            tool_registry=snapshot.tool_registry,
-            abort_signal=signal,
-            event_sink=self._event_sink,
-            stream_sink=self._stream_sink,
-            tool_authorizer=self._tool_authorizer,
-            label=snapshot.label,
-        )
+        context, signal = self._begin_turn(abort_signal)
         try:
             throw_if_aborted(signal)
-            tools = list_available_turn_tools(snapshot.tool_registry)
+            tools = list_tool_definitions(context.tool_registry)
 
             def build_messages(user_prompt: str) -> list[ChatMessage]:
                 messages, _ = build_initial_turn_messages(
                     history=self._session.messages,
-                    system_prompt=snapshot.system_prompt,
+                    system_prompt=context.system_prompt,
                     user_prompt=user_prompt,
                     available_tools=tools,
                 )
                 return messages
 
             def estimate_context(messages: list[ChatMessage]) -> int:
-                return estimate_provider_request_tokens(
-                    messages,
-                    tools,
-                    protocol=snapshot.runtime.protocol,
-                    model=snapshot.runtime.model,
-                    provider_config=snapshot.runtime.provider_config,
+                return _estimate_provider_request_context(
+                    messages, tools, context.runtime
                 )
 
             def estimate_summary_input(system_prompt: str, user_prompt: str) -> int:
-                return estimate_provider_request_tokens(
-                    [
-                        {"role": "system", "content": system_prompt},
-                        {"role": "user", "content": user_prompt},
-                    ],
-                    [],
-                    protocol=snapshot.runtime.protocol,
-                    model=snapshot.runtime.model,
-                    provider_config=snapshot.runtime.provider_config,
+                return _estimate_summary_input_context(
+                    system_prompt, user_prompt, context.runtime
                 )
 
             async def generate_summary(
@@ -205,10 +188,10 @@ class AgentHarness:
             ) -> str:
                 return await generate_text_output(
                     context,
-                    label=f"{snapshot.label}:stage_input_compaction",
+                    label=f"{context.label}:stage_input_compaction",
                     system_prompt=system_prompt,
                     user_prompt=user_prompt,
-                    llm_runtime=snapshot.runtime,
+                    llm_runtime=context.runtime,
                     llm_client=self._llm_client,
                     publish_stream=False,
                     max_output_tokens=max_output_tokens,
@@ -217,17 +200,18 @@ class AgentHarness:
             result = await compact_user_prompt(
                 message,
                 preserve_prefix=preserve_prefix,
-                config=ContextBudgetConfig.from_runtime(snapshot.runtime),
+                config=ContextBudgetConfig.from_runtime(context.runtime),
                 message_builder=build_messages,
                 context_token_estimator=estimate_context,
                 summary_generator=generate_summary,
                 summary_input_token_estimator=estimate_summary_input,
             )
             if result.was_compacted:
-                await self._emit(
+                await emit_agent_event(
+                    context,
                     AgentEventType.CONTEXT_COMPACTED,
                     {
-                        "label": snapshot.label,
+                        "label": context.label,
                         "scope": "stage_input",
                         "original_tokens": result.original_tokens,
                         "compacted_tokens": result.compacted_tokens,
@@ -245,46 +229,15 @@ class AgentHarness:
         *,
         abort_signal: AbortSignal | None = None,
     ) -> AgentResult:
-        if self._active_abort is not None:
-            raise RuntimeError("AgentHarness is already processing")
-        snapshot = self.create_turn_snapshot()
-        internal_abort = _AbortController()
-        self._active_abort = internal_abort
-        signal = _CombinedAbortSignal(internal_abort, abort_signal)
-        context = AgentContext(
-            runtime=snapshot.runtime,
-            llm_client=self._llm_client,
-            system_prompt=snapshot.system_prompt,
-            tool_registry=snapshot.tool_registry,
-            abort_signal=signal,
-            event_sink=self._event_sink,
-            stream_sink=self._stream_sink,
-            tool_authorizer=self._tool_authorizer,
-            label=snapshot.label,
-        )
+        context, _ = self._begin_turn(abort_signal)
         try:
-            await self._emit(AgentEventType.AGENT_STARTED, {"label": snapshot.label})
-            await self._emit(AgentEventType.TURN_STARTED, {"label": snapshot.label})
             result = await self._loop.run(context, message, self._session.messages)
             if result.messages and not result.session_mutations:
                 raise RuntimeError(
                     "agent loop returned messages without session mutations"
                 )
             self._session.commit_turn(result.session_mutations)
-            await self._emit(
-                AgentEventType.TURN_COMPLETED,
-                {"iterations": result.iterations},
-            )
-            await self._emit(AgentEventType.AGENT_COMPLETED, {})
             return result
-        except BaseException:
-            event = (
-                AgentEventType.AGENT_ABORTED
-                if signal.aborted
-                else AgentEventType.AGENT_FAILED
-            )
-            await self._emit(event, {})
-            raise
         finally:
             self._active_abort = None
 
@@ -292,13 +245,5 @@ class AgentHarness:
         if self._active_abort is not None:
             self._active_abort.abort()
 
-    async def _emit(
-        self,
-        event_type: AgentEventType,
-        payload: dict[str, object],
-    ) -> None:
-        if self._event_sink is not None:
-            await self._event_sink(event_type.value, payload)
 
-
-__all__ = ["AgentHarness", "TurnSnapshot"]
+__all__ = ["AgentHarness"]

@@ -16,14 +16,6 @@ class AgentStageResult:
 
 
 class AgentRunnerPort(Protocol):
-    async def prepare_prompt(
-        self,
-        message: str,
-        *,
-        preserve_prefix: str = "",
-        abort_signal: AbortSignal | None = None,
-    ) -> str: ...
-
     async def prompt(
         self,
         message: str,

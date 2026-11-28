@@ -5,10 +5,6 @@ from __future__ import annotations
 import json
 from typing import Any
 
-_TRACE_STAGE_STATUSES = frozenset(
-    {"pending", "running", "completed", "degraded", "failed", "skipped"}
-)
-
 
 def _token_text(value: object) -> str:
     if value is None:
@@ -69,22 +65,6 @@ def _completed_trade_count(stage: dict[str, Any]) -> int:
     return 0
 
 
-def run_stage_status_from_trace_payload(trace: dict[str, Any] | None) -> str | None:
-    stages = (trace or {}).get("stages")
-    if not isinstance(stages, list):
-        return None
-    for stage in reversed(stages):
-        if not isinstance(stage, dict) or stage.get("key") != "run":
-            continue
-        status = stage.get("status")
-        return (
-            status
-            if isinstance(status, str) and status in _TRACE_STAGE_STATUSES
-            else None
-        )
-    return None
-
-
 def metrics_from_trace_payload(
     trace: dict[str, Any] | None,
 ) -> tuple[int, int, int, int]:
@@ -119,4 +99,4 @@ def metrics_from_trace_payload(
     return tool_calls_count, thinking_count, estimated_tokens, trade_count
 
 
-__all__ = ["metrics_from_trace_payload", "run_stage_status_from_trace_payload"]
+__all__ = ["metrics_from_trace_payload"]

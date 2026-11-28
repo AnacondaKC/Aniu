@@ -19,7 +19,6 @@ describe("AuthProvider", () => {
     setAuthSession({
       authenticated: false,
       identityInitialized: false,
-      username: null,
       csrfToken: null,
     });
   });
@@ -35,7 +34,6 @@ describe("AuthProvider", () => {
         setAuthSession({
           authenticated: true,
           identityInitialized: true,
-          username: "aniu",
           csrfToken: "stable-token",
         });
         return Promise.resolve();

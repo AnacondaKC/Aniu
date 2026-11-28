@@ -19,6 +19,7 @@ from backend.infra.db.models import (
     AccountPositionCacheModel,
     AccountProfileCacheModel,
 )
+from backend.infra.repositories.datetime_codec import parse_datetime
 
 
 class AccountCacheRepository:
@@ -27,7 +28,7 @@ class AccountCacheRepository:
     def __init__(self, session: AsyncSession):
         self._session = session
 
-    async def get_state(self) -> AccountCacheState | None:
+    async def _get_state(self) -> AccountCacheState | None:
         state_model = await self._get_state_model()
         profile_model = await self._get_profile_model()
         if state_model is None and profile_model is None:
@@ -35,7 +36,7 @@ class AccountCacheRepository:
         return self._to_state(state_model, profile_model)
 
     async def get_account_snapshot(self) -> AccountSnapshot | None:
-        state = await self.get_state()
+        state = await self._get_state()
         return None if state is None else state.to_snapshot()
 
     async def list_positions(self) -> list[PositionSnapshot]:
@@ -159,10 +160,7 @@ class AccountCacheRepository:
         model.last_refresh_attempt_at = attempted_at.isoformat()
         model.last_refresh_error = error_message
         await self._session.flush()
-        return await self.get_state() or AccountCacheState(
-            last_refresh_attempt_at=attempted_at,
-            last_refresh_error=error_message,
-        )
+        return self._to_state(model, await self._get_profile_model())
 
     async def _get_state_model(self) -> AccountCacheStateModel | None:
         statement = (
@@ -222,19 +220,17 @@ class AccountCacheRepository:
                 None if profile_model is None else profile_model.position_ratio
             ),
             captured_at=(
-                None
-                if state_model is None
-                else _parse_datetime(state_model.captured_at)
+                None if state_model is None else parse_datetime(state_model.captured_at)
             ),
             last_refresh_attempt_at=(
                 None
                 if state_model is None
-                else _parse_datetime(state_model.last_refresh_attempt_at)
+                else parse_datetime(state_model.last_refresh_attempt_at)
             ),
             last_refresh_succeeded_at=(
                 None
                 if state_model is None
-                else _parse_datetime(state_model.last_refresh_succeeded_at)
+                else parse_datetime(state_model.last_refresh_succeeded_at)
             ),
             last_refresh_error=(
                 None if state_model is None else state_model.last_refresh_error
@@ -266,13 +262,9 @@ class AccountCacheRepository:
             filled_quantity=model.filled_quantity,
             filled_price=model.filled_price,
             status=model.status,
-            submitted_at=_parse_datetime(model.submitted_at),
-            updated_at=_parse_datetime(model.updated_at),
+            submitted_at=parse_datetime(model.submitted_at),
+            updated_at=parse_datetime(model.updated_at),
         )
-
-
-def _parse_datetime(value: str | None) -> datetime | None:
-    return None if value is None else datetime.fromisoformat(value)
 
 
 def _parse_date(value: str | None) -> date | None:

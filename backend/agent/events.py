@@ -6,8 +6,6 @@ from enum import StrEnum
 
 
 class AgentEventType(StrEnum):
-    AGENT_STARTED = "AgentStarted"
-    TURN_STARTED = "TurnStarted"
     CONTEXT_COMPACTED = "ContextCompacted"
     TOOL_LOOP_STARTED = "ToolLoopStarted"
     TOOL_CALL_REQUESTED = "ToolCallRequested"
@@ -16,10 +14,6 @@ class AgentEventType(StrEnum):
     TOOL_CALL_FAILED = "ToolCallFailed"
     TOOL_LOOP_STOPPED = "ToolLoopStopped"
     TOOL_LOOP_FAILED = "ToolLoopFailed"
-    TURN_COMPLETED = "TurnCompleted"
-    AGENT_COMPLETED = "AgentCompleted"
-    AGENT_ABORTED = "AgentAborted"
-    AGENT_FAILED = "AgentFailed"
 
 
 __all__ = ["AgentEventType"]

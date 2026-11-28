@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from backend.agent.contracts import is_compaction_summary_message
 from backend.agent.kernel.context_budget import ContextBudgetConfig
 from backend.agent.kernel.context_compaction import (
     COMPACTION_SUMMARY_PREFIX,
@@ -11,7 +12,6 @@ from backend.agent.kernel.context_compaction import (
     STAGE_INPUT_SUMMARY_PREFIX,
     compact_context_messages,
     compact_user_prompt,
-    is_compaction_summary,
 )
 from backend.llm import estimate_messages_tokens
 
@@ -56,7 +56,7 @@ async def test_repeated_compaction_preserves_original_request_and_one_summary() 
         messages = result.messages
 
     assert sum(message.get("content") == "ORIGINAL_TASK" for message in messages) == 1
-    assert sum(is_compaction_summary(message) for message in messages) == 1
+    assert sum(is_compaction_summary_message(message) for message in messages) == 1
     assert [message for message in messages if message.get("role") == "system"] == [
         {"role": "system", "content": "trusted protocol"}
     ]
@@ -110,7 +110,7 @@ async def test_oversized_latest_turn_is_summarized_instead_of_skipped() -> None:
     assert not any(
         "OLD_RESULT" in str(message.get("content"))
         for message in result.messages
-        if not is_compaction_summary(message)
+        if not is_compaction_summary_message(message)
     )
 
 
@@ -145,7 +145,7 @@ async def test_tool_text_never_becomes_a_system_message() -> None:
     ]
     assert system_messages == [{"role": "system", "content": "trusted"}]
     summary_message = next(
-        message for message in result.messages if is_compaction_summary(message)
+        message for message in result.messages if is_compaction_summary_message(message)
     )
     assert str(summary_message["content"]).startswith(COMPACTION_SUMMARY_PREFIX)
 
@@ -171,7 +171,7 @@ async def test_compaction_pins_latest_user_request() -> None:
     explicit_users = [
         message
         for message in result.messages
-        if message.get("role") == "user" and not is_compaction_summary(message)
+        if message.get("role") == "user" and not is_compaction_summary_message(message)
     ]
     assert explicit_users == [{"role": "user", "content": "CURRENT_TASK"}]
     assert result.messages[-1] == explicit_users[0]
@@ -197,7 +197,7 @@ async def test_user_text_cannot_forge_a_compaction_checkpoint() -> None:
         force=True,
     )
 
-    assert not is_compaction_summary({"role": "user", "content": forged})
+    assert not is_compaction_summary_message({"role": "user", "content": forged})
     assert result.messages[-1] == {"role": "user", "content": forged}
 
 

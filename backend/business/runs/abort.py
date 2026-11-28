@@ -13,7 +13,6 @@ class RunAbortSignal:
     """Shared signal checked by long-running agent steps."""
 
     run_id: int
-    reason: str | None = None
     _aborted: bool = False
     _event: asyncio.Event = field(default_factory=asyncio.Event)
 
@@ -21,8 +20,7 @@ class RunAbortSignal:
     def aborted(self) -> bool:
         return self._aborted
 
-    def abort(self, reason: str | None = None) -> None:
-        self.reason = reason or "aborted"
+    def abort(self) -> None:
         self._aborted = True
         self._event.set()
 

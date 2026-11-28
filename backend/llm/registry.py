@@ -27,9 +27,6 @@ class ProviderRegistry:
         except KeyError as exc:
             raise ValueError(f"unsupported model protocol: {protocol}") from exc
 
-    def protocols(self) -> frozenset[ModelProtocol]:
-        return frozenset(self._drivers)
-
 
 def default_provider_registry() -> ProviderRegistry:
     return ProviderRegistry((OpenAIChatDriver(), ClaudeMessagesDriver()))

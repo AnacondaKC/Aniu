@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import UTC, datetime
-from zoneinfo import ZoneInfo
+from datetime import datetime
 
 from backend.business.memories.models import (
     MemoryActivity,
@@ -15,9 +14,10 @@ from backend.business.memories.models import (
     MemoryWriteCommand,
 )
 from backend.business.memories.ports import MemoryRepositoryPort
+from backend.business.runs.pipeline_stages import MARKET_TIMEZONE
+from backend.business.shared import utc_now
 from backend.business.shared.ports import CommitterPort
 
-_MARKET_TIMEZONE = ZoneInfo("Asia/Shanghai")
 _DEFAULT_ACTIVITY_LIMIT = 20
 _MAX_ACTIVITY_LIMIT = 100
 _DEFAULT_ITEM_LIMIT = 20
@@ -35,7 +35,7 @@ class MemoryService:
         committer: CommitterPort | None = None,
     ) -> None:
         self._repository = repository
-        self._now_provider = now_provider or (lambda: datetime.now(tz=UTC))
+        self._now_provider = now_provider or utc_now
         self._committer = committer
 
     async def read(
@@ -126,7 +126,7 @@ class MemoryService:
         cleaned_item_keywords = item_keywords.strip()
         if len(cleaned_item_keywords) > _MAX_ITEM_KEYWORDS_LENGTH:
             raise ValueError("item_keywords must not exceed 200 characters")
-        generated_at = self._now_provider().astimezone(_MARKET_TIMEZONE)
+        generated_at = self._now_provider().astimezone(MARKET_TIMEZONE)
         activity_total = await self._repository.count_activities(
             task_id=activity_task_id,
             operation=activity_operation,

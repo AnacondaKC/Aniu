@@ -5,8 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from backend.agent.kernel.runtime_config import LlmRuntimeConfig
-from backend.llm import ChatMessage
-from backend.llm.context import estimate_messages_tokens as _estimate_messages_tokens
 
 DEFAULT_CONTEXT_WINDOW_TOKENS = 128_000
 DEFAULT_MAX_OUTPUT_TOKENS = 32_768
@@ -95,21 +93,3 @@ class ContextBudgetConfig:
                 f"window={self.context_window_tokens})"
             )
         return min(requested, available)
-
-
-def ensure_context_budget(
-    messages: list[ChatMessage],
-    *,
-    config: ContextBudgetConfig | None = None,
-) -> list[ChatMessage]:
-    cfg = config or ContextBudgetConfig()
-    estimated = _estimate_messages_tokens(messages)
-    if estimated <= cfg.token_budget:
-        return messages
-    raise ContextBudgetExceededError(
-        "agent context exceeds "
-        f"{cfg.token_budget} input tokens (estimated={estimated}, "
-        f"window={cfg.context_window_tokens}, "
-        f"output_reserve={cfg.output_reserve_tokens}); "
-        "messages were not truncated"
-    )

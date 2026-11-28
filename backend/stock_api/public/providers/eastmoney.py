@@ -22,19 +22,19 @@ from backend.stock_api.public.contracts import (
     StockMoneyFlowHistoryRequest,
     StockMoneyFlowIntradayRequest,
     StockRankingRequest,
-    market_symbol_code,
-    market_symbol_market,
 )
 from backend.stock_api.public.errors import UpstreamUnavailable
 from backend.stock_api.public.providers.base import (
+    EASTMONEY_REFERER,
     build_url,
+    eastmoney_secid,
     parse_jsonp,
     public_headers,
+    record,
 )
 from backend.stock_api.public.providers.eastmoney_research import EastMoneyF10Adapter
 
 _UT = "fa5fd1943c7b386f172d6893dbfba10b"
-_EASTMONEY_REFERER = "https://data.eastmoney.com/"
 _FIELDS_QUOTE = ",".join(
     (
         "f43",
@@ -110,7 +110,7 @@ class EastMoneyAdapter(EastMoneyF10Adapter):
         cancellation_token: AbortSignal | None,
     ) -> object:
         if len(request.symbols) == 1 and request.detail == "full":
-            secid = _secid(request.symbols[0])
+            secid = eastmoney_secid(request.symbols[0])
             params = {
                 "secid": secid,
                 "fltt": 2,
@@ -127,7 +127,7 @@ class EastMoneyAdapter(EastMoneyF10Adapter):
                 timeout_seconds=timeout_seconds,
                 cancellation_token=cancellation_token,
             )
-        secids = ",".join(_secid(symbol) for symbol in request.symbols)
+        secids = ",".join(eastmoney_secid(symbol) for symbol in request.symbols)
         params = {"secids": secids, "fltt": 2, "invt": 2, "fields": _FIELDS_BATCH}
         return await self._market_json(
             operation=request.operation,
@@ -170,7 +170,7 @@ class EastMoneyAdapter(EastMoneyF10Adapter):
     ) -> object:
         index_request = isinstance(request, IndexKlineRequest)
         params = {
-            "secid": _secid(request.symbol),
+            "secid": eastmoney_secid(request.symbol),
             "fields1": _FIELDS_KLINE_1,
             "fields2": _FIELDS_KLINE_2,
             "ut": _UT,
@@ -210,7 +210,7 @@ class EastMoneyAdapter(EastMoneyF10Adapter):
         cancellation_token: AbortSignal | None,
     ) -> object:
         params = {
-            "secid": _secid(request.symbol),
+            "secid": eastmoney_secid(request.symbol),
             "fields1": _FIELDS_TREND_1,
             "fields2": _FIELDS_TREND_2,
             "ndays": 5,
@@ -235,7 +235,7 @@ class EastMoneyAdapter(EastMoneyF10Adapter):
         cancellation_token: AbortSignal | None,
     ) -> object:
         params = {
-            "secid": _secid(request.symbol),
+            "secid": eastmoney_secid(request.symbol),
             "fields1": _FIELDS_TREND_1,
             "fields2": _FIELDS_TREND_2,
             "ndays": request.days,
@@ -296,7 +296,7 @@ class EastMoneyAdapter(EastMoneyF10Adapter):
         cancellation_token: AbortSignal | None,
     ) -> object:
         params = {
-            "secid": _secid(request.symbol),
+            "secid": eastmoney_secid(request.symbol),
             "lmt": request.page * request.limit,
             "klt": 101,
             "fields1": _FIELDS_FLOW_1,
@@ -320,7 +320,7 @@ class EastMoneyAdapter(EastMoneyF10Adapter):
         cancellation_token: AbortSignal | None,
     ) -> object:
         params = {
-            "secid": _secid(request.symbol),
+            "secid": eastmoney_secid(request.symbol),
             "lmt": request.limit,
             "klt": 1,
             "fields1": _FIELDS_FLOW_1,
@@ -383,9 +383,8 @@ class EastMoneyAdapter(EastMoneyF10Adapter):
         timeout_seconds: float,
         cancellation_token: AbortSignal | None,
     ) -> object:
-        code = market_symbol_code(request.symbol)
         params = {
-            "market_stock_list": f"{_market_id(request.symbol)}.{code}",
+            "market_stock_list": eastmoney_secid(request.symbol),
             "page_index": request.page,
             "page_size": request.limit,
         }
@@ -395,14 +394,13 @@ class EastMoneyAdapter(EastMoneyF10Adapter):
             url=build_url(
                 "https://np-anotice-pc.eastmoney.com", "/api/security/ann", params
             ),
-            parameters=params,
             timeout_seconds=timeout_seconds,
             cancellation_token=cancellation_token,
-            headers=public_headers(referer=_EASTMONEY_REFERER),
+            headers=public_headers(referer=EASTMONEY_REFERER),
             lane="eastmoney_f10",
         )
-        root = _record(payload, "东方财富公告")
-        data = _record(root.get("data"), "东方财富公告")
+        root = record(payload, "东方财富公告")
+        data = record(root.get("data"), "东方财富公告")
         rows = data.get("list")
         if not isinstance(rows, list):
             raise UpstreamUnavailable("东方财富公告响应缺少列表。")
@@ -425,14 +423,13 @@ class EastMoneyAdapter(EastMoneyF10Adapter):
                     "https://newsapi.eastmoney.com/kuaixun/v1/"
                     f"getlist_{column}_ajaxResult_{request.limit}_1_.html"
                 ),
-                parameters={"limit": request.limit},
                 timeout_seconds=timeout_seconds,
                 cancellation_token=cancellation_token,
-                headers=public_headers(referer=_EASTMONEY_REFERER),
+                headers=public_headers(referer=EASTMONEY_REFERER),
                 lane="eastmoney_f10",
                 parser=parse_jsonp,
             )
-            root = _record(source, "东方财富资讯")
+            root = record(source, "东方财富资讯")
             rows = root.get("LivesList")
             if not isinstance(rows, list):
                 raise UpstreamUnavailable("东方财富资讯响应缺少列表。")
@@ -453,13 +450,12 @@ class EastMoneyAdapter(EastMoneyF10Adapter):
             url=build_url(
                 "https://np-listapi.eastmoney.com", "/comm/web/getNewsByColumns", params
             ),
-            parameters=params,
             timeout_seconds=timeout_seconds,
             cancellation_token=cancellation_token,
-            headers=public_headers(referer=_EASTMONEY_REFERER),
+            headers=public_headers(referer=EASTMONEY_REFERER),
         )
-        root = _record(payload, "东方财富频道资讯")
-        data = _record(root.get("data"), "东方财富频道资讯")
+        root = record(payload, "东方财富频道资讯")
+        data = record(root.get("data"), "东方财富频道资讯")
         rows = data.get("list")
         if not isinstance(rows, list):
             raise UpstreamUnavailable("东方财富频道资讯响应缺少列表。")
@@ -514,11 +510,6 @@ class EastMoneyAdapter(EastMoneyF10Adapter):
             url=build_url(
                 "https://search-api-web.eastmoney.com", "/search/jsonp", params
             ),
-            parameters={
-                "keyword": request.keyword,
-                "page": page,
-                "limit": request.limit,
-            },
             timeout_seconds=timeout_seconds,
             cancellation_token=cancellation_token,
             headers=public_headers(referer="https://so.eastmoney.com/"),
@@ -582,35 +573,19 @@ class EastMoneyAdapter(EastMoneyF10Adapter):
             operation=operation,
             endpoint=endpoint,
             url=url,
-            parameters=parameters,
             timeout_seconds=timeout_seconds,
             cancellation_token=cancellation_token,
-            headers=public_headers(referer=_EASTMONEY_REFERER),
+            headers=public_headers(referer=EASTMONEY_REFERER),
             lane="eastmoney_push",
             fallback_urls=(build_url(fallback_origin, path, parameters),)
             if fallback_origin
             else (),
         )
-        root = _record(payload, "东方财富")
+        root = record(payload, "东方财富")
         if root.get("rc") not in {0, "0"}:
             message = root.get("msg") or root.get("message") or "未知错误"
             raise UpstreamUnavailable(f"东方财富业务请求失败：{message}。")
         return payload
-
-
-def _secid(symbol: str) -> str:
-    market = "1" if market_symbol_market(symbol) == "SH" else "0"
-    return f"{market}.{market_symbol_code(symbol)}"
-
-
-def _market_id(symbol: str) -> int:
-    return 1 if market_symbol_market(symbol) == "SH" else 0
-
-
-def _record(value: object, label: str) -> dict[str, object]:
-    if not isinstance(value, dict):
-        raise UpstreamUnavailable(f"{label}响应无效。")
-    return value
 
 
 __all__ = ["EastMoneyAdapter"]

@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
-from datetime import UTC, datetime
 from time import perf_counter
 from typing import Any
 
@@ -20,7 +19,6 @@ from backend.business.runs.run_events import (
     StageDegraded,
     StageEntered,
     StageFailed,
-    StageSkipped,
     ToolCallFinished,
     ToolCallStarted,
 )
@@ -34,9 +32,9 @@ from backend.business.runs.tool_presentation import (
     tool_step_title as _tool_step_title,
 )
 from backend.business.runs.trace_reducer import reduce_trace
-from backend.business.shared import json_safe
+from backend.business.shared import json_safe, utc_now
 
-PersistRun = Callable[[StrategyRun], Awaitable[StrategyRun]]
+PersistRun = Callable[[StrategyRun], Awaitable[None]]
 PublishSnapshot = Callable[[int, object], Awaitable[None]]
 Commit = Callable[[], Awaitable[object]]
 HasSnapshotSubscribers = Callable[[int], bool]
@@ -46,10 +44,6 @@ COMMIT_THROTTLE_SECONDS = 1.0
 # finish, stage summary). Full-snapshot SSE frames within this window collapse
 # into one trailing checkpoint; persistence and commits are NOT coalesced.
 CHECKPOINT_COALESCE_SECONDS = 0.35
-
-
-def utc_now() -> datetime:
-    return datetime.now(tz=UTC)
 
 
 class RunTraceRecorder:
@@ -73,20 +67,28 @@ class RunTraceRecorder:
         self._last_commit_at = 0.0
         self._last_snapshot_publish_at = 0.0
         self._snapshot_flush_task: asyncio.Task[None] | None = None
+        # Stage names repeat on every streamed token; resolve them once.
+        self._stage_keys: dict[str, str] = {}
 
     async def publish(self, *, force_commit: bool = True) -> None:
         self._run.trace.updated_at = utc_now()
         await self._persist_run(self._run)
         # Commit every event when forced (stage transitions, terminal states)
         # or when the throttle window has elapsed for mid-stage updates.
-        if self._commit is not None and (
-            force_commit
-            or perf_counter() - self._last_commit_at >= COMMIT_THROTTLE_SECONDS
-        ):
-            await self._commit()
-            self._last_commit_at = perf_counter()
+        await self._commit_if_due(force_commit)
         await self._publish_snapshot_coalesced()
         self._last_stream_persist_at = perf_counter()
+
+    async def _commit_if_due(self, force: bool) -> None:
+        if self._commit is None:
+            return
+        if force or perf_counter() - self._last_commit_at >= COMMIT_THROTTLE_SECONDS:
+            await self._commit()
+            self._last_commit_at = perf_counter()
+
+    async def _publish_snapshot_now(self) -> None:
+        self._last_snapshot_publish_at = perf_counter()
+        await self._publish_snapshot(self._run.run_id, to_run_detail_dto(self._run))
 
     async def _publish_snapshot_coalesced(self) -> None:
         is_terminal = str(self._run.status) != "RUNNING"
@@ -97,8 +99,7 @@ class RunTraceRecorder:
                 with suppress(asyncio.CancelledError):
                     await task
             self._snapshot_flush_task = None
-            self._last_snapshot_publish_at = perf_counter()
-            await self._publish_snapshot(self._run.run_id, to_run_detail_dto(self._run))
+            await self._publish_snapshot_now()
             return
         # Full snapshots are expensive. Only emit them when a client is
         # subscribed; live text/thinking continues via ``trace_step_delta``.
@@ -106,10 +107,11 @@ class RunTraceRecorder:
             self._has_snapshot_subscribers(self._run.run_id)
         ):
             return
-        now = perf_counter()
-        if now - self._last_snapshot_publish_at >= CHECKPOINT_COALESCE_SECONDS:
-            self._last_snapshot_publish_at = now
-            await self._publish_snapshot(self._run.run_id, to_run_detail_dto(self._run))
+        if (
+            perf_counter() - self._last_snapshot_publish_at
+            >= CHECKPOINT_COALESCE_SECONDS
+        ):
+            await self._publish_snapshot_now()
             return
         # Burst frame: schedule one trailing flush so the newest state still
         # ships within the coalesce window (terminal frames included).
@@ -121,8 +123,7 @@ class RunTraceRecorder:
     async def _flush_snapshot_later(self) -> None:
         try:
             await asyncio.sleep(CHECKPOINT_COALESCE_SECONDS)
-            self._last_snapshot_publish_at = perf_counter()
-            await self._publish_snapshot(self._run.run_id, to_run_detail_dto(self._run))
+            await self._publish_snapshot_now()
         except Exception:
             # Best-effort observability; a background flush must never raise.
             return
@@ -137,7 +138,7 @@ class RunTraceRecorder:
         with suppress(asyncio.CancelledError):
             await task
 
-    async def _persist_stream_if_due(self) -> None:
+    async def publish_stream_if_due(self) -> None:
         """Throttle mid-stream DB writes without broadcasting a full snapshot."""
 
         if (
@@ -147,15 +148,8 @@ class RunTraceRecorder:
             return
         self._run.trace.updated_at = utc_now()
         await self._persist_run(self._run)
-        if self._commit is not None and (
-            perf_counter() - self._last_commit_at >= COMMIT_THROTTLE_SECONDS
-        ):
-            await self._commit()
-            self._last_commit_at = perf_counter()
+        await self._commit_if_due(force=False)
         self._last_stream_persist_at = perf_counter()
-
-    async def publish_stream_if_due(self) -> None:
-        await self._persist_stream_if_due()
 
     async def set_stage_summary(self, stage_name: str, summary: str) -> None:
         stage = self._ensure_stage(stage_name)
@@ -186,17 +180,6 @@ class RunTraceRecorder:
         )
         await self.publish()
 
-    async def skip_stage(self, stage_name: str, summary: str) -> None:
-        self._run.trace = reduce_trace(
-            self._run.trace,
-            StageSkipped(
-                run_id=self._run.run_id,
-                stage_name=stage_name,
-                summary=summary,
-            ),
-        )
-        await self.publish()
-
     async def degrade_stage(self, stage_name: str, summary: str) -> None:
         self._run.trace = reduce_trace(
             self._run.trace,
@@ -218,26 +201,6 @@ class RunTraceRecorder:
             ),
         )
         await self.publish()
-
-    async def set_input_step(
-        self,
-        stage_name: str,
-        *,
-        title: str,
-        summary: str,
-        data: dict[str, Any] | None,
-        step_id: str = "input",
-    ) -> None:
-        await self._set_step(
-            stage_name,
-            step_id=step_id,
-            type="input",
-            title=title,
-            status="completed",
-            summary=summary,
-            data=data,
-            ended_now=True,
-        )
 
     async def set_step(
         self,
@@ -356,7 +319,7 @@ class RunTraceRecorder:
         step.summary = "模型正在思考"
         self._run.trace.updated_at = now
         if publish_stream:
-            await self._persist_stream_if_due()
+            await self.publish_stream_if_due()
         return stage.stage_id, step.step_id
 
     async def append_segmented_thinking(
@@ -392,10 +355,12 @@ class RunTraceRecorder:
         step.summary = "模型正在思考"
         self._run.trace.updated_at = now
         if publish_stream:
-            await self._persist_stream_if_due()
+            await self.publish_stream_if_due()
         return stage.stage_id, step.step_id
 
-    async def close_running_segmented_thinking(self, stage_name: str) -> bool:
+    async def close_running_segmented_thinking(
+        self, stage_name: str, *, publish: bool = True
+    ) -> bool:
         stage = self._ensure_stage(stage_name)
         step = self._find_running_step(stage, "thinking")
         if step is None:
@@ -403,7 +368,8 @@ class RunTraceRecorder:
         now = utc_now()
         step.status = "completed"
         step.ended_at = now
-        await self.publish()
+        if publish:
+            await self.publish()
         return True
 
     async def start_tool_call_step(
@@ -414,8 +380,8 @@ class RunTraceRecorder:
         tool_name: str,
         arguments: dict[str, Any] | None,
     ) -> None:
-        await self.close_running_segmented_thinking(stage_name)
-        await self.discard_result_draft(stage_name)
+        await self.close_running_segmented_thinking(stage_name, publish=False)
+        await self.discard_result_draft(stage_name, publish=False)
         safe_arguments = json_safe(arguments or {})
         self._run.trace = reduce_trace(
             self._run.trace,
@@ -501,10 +467,12 @@ class RunTraceRecorder:
             step.summary = summary
         self._run.trace.updated_at = now
         if publish_stream:
-            await self._persist_stream_if_due()
+            await self.publish_stream_if_due()
         return stage.stage_id, step.step_id
 
-    async def discard_result_draft(self, stage_name: str) -> bool:
+    async def discard_result_draft(
+        self, stage_name: str, *, publish: bool = True
+    ) -> bool:
         """Drop intermediate result text once tools resume (final answer comes later).
 
         Streaming models often emit assistant text before tool_calls in the same
@@ -528,7 +496,8 @@ class RunTraceRecorder:
         step.started_at = None
         step.ended_at = None
         step.data = None
-        await self.publish()
+        if publish:
+            await self.publish()
         return True
 
     async def set_result_step(
@@ -542,7 +511,7 @@ class RunTraceRecorder:
         step_id: str = "result",
         status: str = "completed",
     ) -> None:
-        await self._close_open_steps(stage_name)
+        await self._close_open_steps(stage_name, publish=False)
         await self._set_step(
             stage_name,
             step_id=step_id,
@@ -576,7 +545,7 @@ class RunTraceRecorder:
             ended_now=True,
         )
 
-    async def _close_open_steps(self, stage_name: str) -> None:
+    async def _close_open_steps(self, stage_name: str, *, publish: bool = True) -> None:
         stage = self._ensure_stage(stage_name)
         now = utc_now()
         changed = False
@@ -585,7 +554,7 @@ class RunTraceRecorder:
                 step.status = "completed"
                 step.ended_at = now
                 changed = True
-        if changed:
+        if changed and publish:
             await self.publish(force_commit=False)
 
     async def _set_step(
@@ -620,7 +589,7 @@ class RunTraceRecorder:
     def _ensure_stage(self, stage_name: str) -> TraceStage:
         """Resolve a pipeline stage, creating its trace entry when absent."""
 
-        key = trace_key_for_stage_name(stage_name)
+        key = self._stage_key_for(stage_name)
         existing = self._latest_stage_for_key(key)
         if existing is not None:
             return existing
@@ -634,6 +603,13 @@ class RunTraceRecorder:
         )
         self._run.trace.stages.append(stage)
         return stage
+
+    def _stage_key_for(self, stage_name: str) -> str:
+        key = self._stage_keys.get(stage_name)
+        if key is None:
+            key = trace_key_for_stage_name(stage_name)
+            self._stage_keys[stage_name] = key
+        return key
 
     def _latest_stage_for_key(self, key: str) -> TraceStage | None:
         for stage in reversed(self._run.trace.stages):
@@ -654,15 +630,17 @@ class RunTraceRecorder:
     def _find_step(self, stage: TraceStage, step_id: str) -> TraceStep | None:
         return next((step for step in stage.steps if step.step_id == step_id), None)
 
-    def _move_step_to_end(self, stage: TraceStage, step_id: str) -> None:
-        step = self._find_step(stage, step_id)
-        if step is None or stage.steps[-1] is step:
-            return
-        stage.steps.remove(step)
-        stage.steps.append(step)
-
     def _move_generated_steps_to_end(self, stage: TraceStage) -> None:
-        self._move_step_to_end(stage, "result")
+        """Keep the generated result step last with a single scan per delta."""
+
+        steps = stage.steps
+        if steps and steps[-1].step_id == "result":
+            return
+        for index, step in enumerate(steps):
+            if step.step_id == "result":
+                if index != len(steps) - 1:
+                    steps.append(steps.pop(index))
+                return
 
     def _find_running_step(
         self,

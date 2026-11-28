@@ -682,9 +682,7 @@ async def test_run_service_segments_run_thinking_and_tool_steps() -> None:
             trigger_source=TriggerSource.MANUAL,
         ),
     )
-    run_stage = next(
-        stage for stage in result.trace["stages"] if stage["key"] == "run"
-    )
+    run_stage = next(stage for stage in result.trace["stages"] if stage["key"] == "run")
     steps = run_stage["steps"]
 
     assert [step["step_id"] for step in steps] == [
@@ -739,9 +737,7 @@ async def test_run_service_keeps_streamed_run_result_after_tools() -> None:
             trigger_source=TriggerSource.MANUAL,
         ),
     )
-    run_stage = next(
-        stage for stage in result.trace["stages"] if stage["key"] == "run"
-    )
+    run_stage = next(stage for stage in result.trace["stages"] if stage["key"] == "run")
     steps = run_stage["steps"]
 
     assert [step["step_id"] for step in steps] == [
@@ -803,11 +799,10 @@ async def test_abort_registry_crosses_request_and_executor_scopes() -> None:
     registry = ActiveRunAbortRegistry()
     signal = registry.activate(expected_run_id())
 
-    observed = registry.abort(expected_run_id(), "user_requested")
+    observed = registry.abort(expected_run_id())
 
     assert observed is True
     assert signal.aborted is True
-    assert signal.reason == "user_requested"
 
 
 @pytest.mark.asyncio

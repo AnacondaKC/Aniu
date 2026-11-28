@@ -27,9 +27,7 @@ def _summary_payload_budget(
     runtime = context.llm_runtime
     context_tokens = int(getattr(runtime, "context_window_tokens", 128_000))
     output_tokens = int(getattr(runtime, "max_output_tokens", 32_768))
-    available_tokens = (
-        context_tokens - output_tokens - _SUMMARY_INPUT_RESERVE_TOKENS
-    )
+    available_tokens = context_tokens - output_tokens - _SUMMARY_INPUT_RESERVE_TOKENS
     prompt_overhead = estimate_tokens(stage_prompt + "\n\nsummary_source_data:\n")
     return max(0, available_tokens - prompt_overhead)
 

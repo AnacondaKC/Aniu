@@ -5,26 +5,26 @@ import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { formatRunDuration } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { RunDetail } from "@/lib/api-types";
+import { useNow } from "@/features/runs/hooks/use-now";
 
 import { StreamingContent } from "../streaming";
 import { StageNode } from "./stage-node";
 
 /**
  * Compact stage process summary followed by the terminal report or failure reason.
- * The parent owns scrolling and the ticking clock.
+ * The parent owns scrolling.
  */
 
 export function StageTimeline({
   run,
-  now,
   liveStepDeltaByStepId,
   isStopping = false,
 }: {
   run: RunDetail;
-  now: Date;
   liveStepDeltaByStepId: Record<string, string>;
   isStopping?: boolean;
 }) {
+  const now = useNow(run.status === "RUNNING");
   const trace = run.trace;
   const stages = trace.stages;
   const isFailed = run.status === "FAILED";
@@ -120,7 +120,6 @@ export function StageTimeline({
               key={stage.stage_id}
               run={run}
               stage={stage}
-              now={now}
               liveStepDeltaByStepId={liveStepDeltaByStepId}
               isStopping={isStopping}
             />
@@ -155,8 +154,7 @@ export function StageTimeline({
           <StreamingContent
             content={finalReportContent}
             streaming={false}
-            scrollable={false}
-            renderMode={run.summary_render_mode ?? "markdown"}
+            renderMode={run.summary_render_mode}
           />
         </section>
       ) : null}

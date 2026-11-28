@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CircleAlertIcon,
@@ -16,10 +16,10 @@ import { toast } from "sonner";
 import { deleteRun, listRuns } from "@/lib/api";
 import { formatMonthDayTime, formatRunDuration, getErrorMessage } from "@/lib/format";
 import { RunWorkbenchPanel } from "@/features/runs/components/run-workbench";
-import { formatStageState } from "@/lib/pipeline-stages";
 import { RunStartButton } from "@/features/runs/components/run-start-button";
 import { Button } from "@/components/ui/button";
 import { QueryErrorState, QueryLoadingState } from "@/components/query-state";
+import { StaleDataNotice } from "@/components/stale-data-notice";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -36,6 +36,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/u
 import { cn } from "@/lib/utils";
 import type { RunSummary } from "@/lib/api-types";
 import { runKeys } from "@/features/runs/query-keys";
+import { useNow } from "@/features/runs/hooks/use-now";
 
 function RunCardStatusIcon({ status }: { status: string }) {
   switch (status) {
@@ -52,9 +53,13 @@ function RunCardStatusIcon({ status }: { status: string }) {
   }
 }
 
+/** Short label for the two pipeline states a running task can sit in. */
+const RUN_STAGE_LABELS: Record<string, string> = { Run: "执行", Summary: "总结" };
+
 function runCardDetail(run: RunSummary, isStopping: boolean, duration: string) {
   if (run.status === "RUNNING") {
-    return isStopping ? "停止中…" : `${formatStageState(run.current_state)} · ${duration}`;
+    const stageLabel = RUN_STAGE_LABELS[run.current_state] ?? run.current_state;
+    return isStopping ? "停止中…" : `${stageLabel} · ${duration}`;
   }
   if (run.status === "FAILED") return `运行失败 · ${duration}`;
   if (run.status === "ABORTED") return `已中止 · ${duration}`;
@@ -82,6 +87,100 @@ function upsertRunSummary(previous: RunSummary[] | undefined, run: RunSummary) {
     (left, right) => right.run_id - left.run_id,
   );
 }
+
+const RunCard = memo(function RunCard({
+  run,
+  isStopping,
+  isSelected,
+  onSelect,
+}: {
+  run: RunSummary;
+  isStopping: boolean;
+  isSelected: boolean;
+  onSelect: (runId: number) => void;
+}) {
+  const now = useNow(run.status === "RUNNING");
+  const isRunning = run.status === "RUNNING";
+  const duration = formatRunDuration(run.started_at, run.completed_at, now);
+  const detail = runCardDetail(run, isStopping, duration);
+  const startedAt = formatMonthDayTime(run.started_at);
+  const tokenTotal = formatMetricCount(run.total_tokens);
+  const tradeCount = formatMetricCount(run.trade_count);
+  const tradeLabel = `交易 ${tradeCount} 次`;
+
+  return (
+    <button
+      key={run.run_id}
+      type="button"
+      onClick={() => onSelect(run.run_id)}
+      aria-label={
+        isRunning ? `查看运行 ${run.task_id} 的实时进度` : `查看运行 ${run.task_id} 的执行记录`
+      }
+      title={`${startedAt} · ${detail}`}
+      aria-pressed={isSelected}
+      className="group focus-visible:ring-ring/50 w-[188px] shrink-0 rounded-md text-start outline-none focus-visible:ring-[3px]"
+    >
+      <span
+        className={cn(
+          "border-input flex h-[74px] flex-col rounded-md border bg-transparent px-3 py-2 shadow-xs transition-[background-color,border-color,box-shadow]",
+          isRunning
+            ? cn(
+                "border-sky-500/35 bg-sky-500/[0.06] group-hover:border-sky-500/55 group-hover:bg-sky-500/[0.1]",
+                isSelected && "ring-[3px] ring-sky-500/20",
+              )
+            : isSelected
+              ? "border-ring ring-ring/35 bg-transparent ring-[3px]"
+              : "group-hover:border-ring/60 group-hover:bg-muted/20",
+        )}
+      >
+        <span className="flex items-start justify-between gap-2">
+          <span className="min-w-0">
+            <span className="text-muted-foreground flex h-2.5 items-center gap-1 text-[8px] leading-none font-medium tracking-wide">
+              <ClockIcon className="size-2.5 shrink-0" aria-hidden />
+              <span>启动时间</span>
+            </span>
+            <span className="text-foreground mt-1 block truncate text-[12px] leading-none font-semibold tracking-tight tabular-nums">
+              {startedAt}
+            </span>
+          </span>
+          <span className="flex shrink-0 flex-col items-end">
+            <span className="text-muted-foreground flex h-2.5 items-center justify-end gap-1 text-[8px] leading-none font-medium tracking-wide">
+              <span>任务状态</span>
+              <RunCardStatusIcon status={run.status} />
+            </span>
+            <span className="text-foreground mt-1 text-[12px] leading-none font-semibold tracking-tight whitespace-nowrap tabular-nums">
+              {tradeLabel}
+            </span>
+          </span>
+        </span>
+
+        <span className="divide-border/55 border-border/45 mt-auto grid grid-cols-3 divide-x border-t pt-1.5">
+          <span className="flex min-w-0 flex-col pe-2">
+            <span className="text-muted-foreground text-[8px] leading-none">工具调用</span>
+            <span className="text-foreground mt-1 text-[10px] leading-none font-semibold tabular-nums">
+              {formatMetricCount(run.tool_calls_count)}
+            </span>
+          </span>
+          <span className="flex min-w-0 flex-col px-2">
+            <span className="text-muted-foreground text-[8px] leading-none">深度思考</span>
+            <span className="text-foreground mt-1 text-[10px] leading-none font-semibold tabular-nums">
+              {formatMetricCount(run.thinking_count)}
+            </span>
+          </span>
+          <span
+            className="flex min-w-0 flex-col ps-2"
+            title={`估算 Token 总数：${run.total_tokens.toLocaleString("zh-CN")}`}
+          >
+            <span className="text-muted-foreground text-[8px] leading-none">Token 消耗</span>
+            <span className="text-foreground mt-1 truncate text-[10px] leading-none font-semibold tabular-nums">
+              {tokenTotal}
+            </span>
+          </span>
+        </span>
+      </span>
+    </button>
+  );
+});
 
 export function RunsPage() {
   const queryClient = useQueryClient();
@@ -114,8 +213,6 @@ export function RunsPage() {
     () => (runsPage === 0 ? runsPageData : (activeRunsQuery.data ?? [])),
     [activeRunsQuery.data, runsPage, runsPageData],
   );
-  const hasVisibleRunningRun = useMemo(() => runs.some((run) => run.status === "RUNNING"), [runs]);
-  const [now, setNow] = useState(() => new Date());
 
   useLayoutEffect(() => {
     const container = runListRef.current;
@@ -158,15 +255,6 @@ export function RunsPage() {
     return () => container.removeEventListener("wheel", handleWheel);
   }, [runs.length, runsPage]);
 
-  useEffect(() => {
-    if (!hasVisibleRunningRun) {
-      return;
-    }
-
-    const timer = window.setInterval(() => setNow(new Date()), 1_000);
-    return () => window.clearInterval(timer);
-  }, [hasVisibleRunningRun]);
-
   const effectiveSelectedRunId = useMemo(() => {
     if (runs.length === 0) {
       return null;
@@ -207,10 +295,7 @@ export function RunsPage() {
         setRunsPage((current) => Math.max(0, current - 1));
       }
       queryClient.removeQueries({ queryKey: runKeys.detail(deletedRunId) });
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: runKeys.all }),
-        queryClient.invalidateQueries({ queryKey: runKeys.active() }),
-      ]);
+      await queryClient.invalidateQueries({ queryKey: runKeys.all });
     },
     onError: (error) => toast.error(getErrorMessage(error)),
   });
@@ -231,14 +316,7 @@ export function RunsPage() {
 
   return (
     <div className="text-foreground flex min-h-0 flex-1 flex-col space-y-4 font-sans">
-      {runsQuery.isError ? (
-        <div
-          role="alert"
-          className="rounded-md border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-800"
-        >
-          正在显示上次成功加载的运行记录；后台刷新失败：{getErrorMessage(runsQuery.error)}
-        </div>
-      ) : null}
+      {runsQuery.isError ? <StaleDataNotice resource="运行记录" error={runsQuery.error} /> : null}
       {activeRunDiscoveryUnavailable ? (
         <div
           role={activeRunDiscoveryFailed ? "alert" : "status"}
@@ -276,7 +354,7 @@ export function RunsPage() {
               queryClient.setQueryData<RunSummary[]>(runKeys.active(), (previous) =>
                 upsertRunSummary(previous, run),
               );
-              queryClient.setQueryData<RunSummary[]>(["runs", "list", 0], (previous) =>
+              queryClient.setQueryData<RunSummary[]>(runKeys.list(0), (previous) =>
                 upsertRunSummary(previous, run).slice(0, RUNS_PAGE_FETCH_SIZE),
               );
             }}
@@ -326,9 +404,7 @@ export function RunsPage() {
             <Empty className="h-full min-h-0 justify-center py-0">
               <EmptyHeader>
                 <EmptyTitle>暂无运行记录</EmptyTitle>
-                <EmptyDescription>
-                  你可以切换到其他日期查看历史运行，或直接发起一次手动运行
-                </EmptyDescription>
+                <EmptyDescription>可以直接发起一次手动运行</EmptyDescription>
               </EmptyHeader>
             </Empty>
           ) : (
@@ -337,7 +413,7 @@ export function RunsPage() {
                 key={runsPage}
                 ref={runListRef}
                 data-testid="runs-scroll-list"
-                className="flex min-w-0 flex-1 [scrollbar-width:thin] items-center gap-1.5 overflow-x-auto overflow-y-hidden p-1 pb-2"
+                className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto overflow-y-hidden p-1 pb-2 [scrollbar-width:thin]"
               >
                 {runsPage > 0 ? (
                   <Button
@@ -356,98 +432,15 @@ export function RunsPage() {
                     <ChevronLeftIcon className="size-4" />
                   </Button>
                 ) : null}
-                {runs.map((run) => {
-                  const isRunning = run.status === "RUNNING";
-                  const isStopping = isRunning && run.run_id === effectiveStoppingRunId;
-                  const isSelected = run.run_id === effectiveSelectedRunId;
-                  const duration = formatRunDuration(run.started_at, run.completed_at, now);
-                  const detail = runCardDetail(run, isStopping, duration);
-                  const startedAt = formatMonthDayTime(run.started_at);
-                  const tokenTotal = formatMetricCount(run.total_tokens);
-                  const tradeCount = formatMetricCount(run.trade_count);
-                  const tradeLabel = `交易 ${tradeCount} 次`;
-
-                  return (
-                    <button
-                      key={run.run_id}
-                      type="button"
-                      onClick={() => setSelectedRunId(run.run_id)}
-                      aria-label={
-                        isRunning
-                          ? `查看运行 ${run.task_id} 的实时进度`
-                          : `查看运行 ${run.task_id} 的执行记录`
-                      }
-                      title={`${startedAt} · ${detail}`}
-                      aria-pressed={isSelected}
-                      className="group focus-visible:ring-ring/50 w-[188px] shrink-0 rounded-md text-start outline-none focus-visible:ring-[3px]"
-                    >
-                      <span
-                        className={cn(
-                          "border-input flex h-[74px] flex-col rounded-md border bg-transparent px-3 py-2 shadow-xs transition-[background-color,border-color,box-shadow]",
-                          isRunning
-                            ? cn(
-                                "border-sky-500/35 bg-sky-500/[0.06] group-hover:border-sky-500/55 group-hover:bg-sky-500/[0.1]",
-                                isSelected && "ring-[3px] ring-sky-500/20",
-                              )
-                            : isSelected
-                              ? "border-ring ring-ring/35 bg-transparent ring-[3px]"
-                              : "group-hover:border-ring/60 group-hover:bg-muted/20",
-                        )}
-                      >
-                        <span className="flex items-start justify-between gap-2">
-                          <span className="min-w-0">
-                            <span className="text-muted-foreground flex h-2.5 items-center gap-1 text-[8px] leading-none font-medium tracking-wide">
-                              <ClockIcon className="size-2.5 shrink-0" aria-hidden />
-                              <span>启动时间</span>
-                            </span>
-                            <span className="text-foreground mt-1 block truncate text-[12px] leading-none font-semibold tracking-tight tabular-nums">
-                              {startedAt}
-                            </span>
-                          </span>
-                          <span className="flex shrink-0 flex-col items-end">
-                            <span className="text-muted-foreground flex h-2.5 items-center justify-end gap-1 text-[8px] leading-none font-medium tracking-wide">
-                              <span>任务状态</span>
-                              <RunCardStatusIcon status={run.status} />
-                            </span>
-                            <span className="text-foreground mt-1 text-[12px] leading-none font-semibold tracking-tight whitespace-nowrap tabular-nums">
-                              {tradeLabel}
-                            </span>
-                          </span>
-                        </span>
-
-                        <span className="divide-border/55 border-border/45 mt-auto grid grid-cols-3 divide-x border-t pt-1.5">
-                          <span className="flex min-w-0 flex-col pe-2">
-                            <span className="text-muted-foreground text-[8px] leading-none">
-                              工具调用
-                            </span>
-                            <span className="text-foreground mt-1 text-[10px] leading-none font-semibold tabular-nums">
-                              {formatMetricCount(run.tool_calls_count)}
-                            </span>
-                          </span>
-                          <span className="flex min-w-0 flex-col px-2">
-                            <span className="text-muted-foreground text-[8px] leading-none">
-                              深度思考
-                            </span>
-                            <span className="text-foreground mt-1 text-[10px] leading-none font-semibold tabular-nums">
-                              {formatMetricCount(run.thinking_count)}
-                            </span>
-                          </span>
-                          <span
-                            className="flex min-w-0 flex-col ps-2"
-                            title={`估算 Token 总数：${run.total_tokens.toLocaleString("zh-CN")}`}
-                          >
-                            <span className="text-muted-foreground text-[8px] leading-none">
-                              Token 消耗
-                            </span>
-                            <span className="text-foreground mt-1 truncate text-[10px] leading-none font-semibold tabular-nums">
-                              {tokenTotal}
-                            </span>
-                          </span>
-                        </span>
-                      </span>
-                    </button>
-                  );
-                })}
+                {runs.map((run) => (
+                  <RunCard
+                    key={run.run_id}
+                    run={run}
+                    isStopping={run.status === "RUNNING" && run.run_id === effectiveStoppingRunId}
+                    isSelected={run.run_id === effectiveSelectedRunId}
+                    onSelect={setSelectedRunId}
+                  />
+                ))}
                 {hasNextRunsPage ? (
                   <Button
                     type="button"
@@ -474,7 +467,6 @@ export function RunsPage() {
       <div className="flex min-h-0 flex-1 flex-col">
         <RunWorkbenchPanel
           runId={effectiveSelectedRunId}
-          now={now}
           isStopping={effectiveStoppingRunId === effectiveSelectedRunId}
         />
       </div>

@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import copy
-import inspect
 import json
 import re
 from collections.abc import Awaitable, Callable
@@ -13,6 +11,7 @@ from typing import cast
 
 from backend.business.account import PositionSnapshot
 from backend.stock_api import MxMoniClient, MxResearchClient, json_safe
+from backend.stock_api.aggregate.sections import collect_sections, with_concurrency
 from backend.stock_api.public import (
     FinancialsRequest,
     ForecastRequest,
@@ -51,43 +50,6 @@ STOCK_ANALYSIS_MAX_RESULT_CHARACTERS = 32_000
 _STOCK_ANALYSIS_FINAL_PREVIEW_CHARACTERS = 10_000
 
 _ETF_SYMBOL_PATTERN = re.compile(r"^(?:15\d|5\d{2})\d{3}$")
-
-
-async def _with_concurrency[T](
-    semaphore: asyncio.Semaphore, operation: Awaitable[T]
-) -> T:
-    acquired = False
-    try:
-        async with semaphore:
-            acquired = True
-            return await operation
-    finally:
-        if not acquired and inspect.iscoroutine(operation):
-            operation.close()
-
-
-async def _collect_sections(
-    sections: dict[str, Awaitable[object]],
-    *,
-    abort_signal: AbortSignal | None,
-) -> tuple[dict[str, object], dict[str, str]]:
-    """Collect independent sections without allowing one failure to hide others."""
-
-    throw_if_aborted(abort_signal)
-
-    names = tuple(sections)
-    outcomes = await asyncio.gather(*sections.values(), return_exceptions=True)
-    values: dict[str, object] = {}
-    errors: dict[str, str] = {}
-    for name, outcome in zip(names, outcomes, strict=True):
-        if isinstance(outcome, asyncio.CancelledError):
-            raise outcome
-        if isinstance(outcome, BaseException):
-            throw_if_aborted(abort_signal)
-            errors[name] = _error_message(outcome)
-        else:
-            values[name] = outcome
-    return values, errors
 
 
 def _error_message(error: BaseException) -> str:
@@ -183,7 +145,7 @@ def _bound_stock_analysis(result: dict[str, object]) -> dict[str, object]:
     safe = json_safe(result)
     if not isinstance(safe, dict):
         return {"result": safe}
-    candidate = cast(dict[str, object], copy.deepcopy(safe))
+    candidate = cast(dict[str, object], safe)
     original_characters = _serialized_length(candidate)
     if original_characters <= STOCK_ANALYSIS_MAX_RESULT_CHARACTERS:
         return candidate
@@ -377,7 +339,7 @@ class PortfolioStockSnapshotAggregator(_MxAggregateReader):
             "next_page": page + 1 if end < len(supported_positions) else None,
             "positions": enrichments,
         }
-        return cast(dict[str, object], json_safe(result))
+        return result
 
     async def _enrich_position(
         self,
@@ -392,9 +354,9 @@ class PortfolioStockSnapshotAggregator(_MxAggregateReader):
             return await self._enrich_etf(position, semaphore, abort_signal)
         symbol = normalize_symbol(position.symbol)
 
-        sections, errors = await _collect_sections(
+        sections, errors = await collect_sections(
             {
-                "bars_5d": _with_concurrency(
+                "bars_5d": with_concurrency(
                     semaphore,
                     self._execute_public(
                         KlineRequest(
@@ -406,21 +368,21 @@ class PortfolioStockSnapshotAggregator(_MxAggregateReader):
                         abort_signal,
                     ),
                 ),
-                "fund_flow_5d": _with_concurrency(
+                "fund_flow_5d": with_concurrency(
                     semaphore,
                     self._execute_public(
                         StockMoneyFlowHistoryRequest(symbol=symbol, page=1, limit=5),
                         abort_signal,
                     ),
                 ),
-                "financial_summary": _with_concurrency(
+                "financial_summary": with_concurrency(
                     semaphore,
                     self._execute_public(
                         FinancialsRequest(symbol=symbol, mode="latest"),
                         abort_signal,
                     ),
                 ),
-                "stock_news": _with_concurrency(
+                "stock_news": with_concurrency(
                     semaphore,
                     self._execute_public(
                         StockNewsRequest(symbol=symbol, page=1, limit=10),
@@ -453,9 +415,9 @@ class PortfolioStockSnapshotAggregator(_MxAggregateReader):
         abort_signal: AbortSignal | None,
     ) -> dict[str, object]:
         target = f"{position.stock_name}（{position.symbol}）ETF"
-        sections, errors = await _collect_sections(
+        sections, errors = await collect_sections(
             {
-                "quote": _with_concurrency(
+                "quote": with_concurrency(
                     semaphore,
                     self._execute_mx(
                         lambda: self.research.query_market_data(
@@ -464,7 +426,7 @@ class PortfolioStockSnapshotAggregator(_MxAggregateReader):
                         abort_signal,
                     ),
                 ),
-                "stock_news": _with_concurrency(
+                "stock_news": with_concurrency(
                     semaphore,
                     self._execute_mx(
                         lambda: self.research.search_news(
@@ -518,10 +480,10 @@ class StockAnalysisAggregator(_AggregateReader):
             )
             return _quote_for_symbol(data, normalized_symbol)
 
-        sections, errors = await _collect_sections(
+        sections, errors = await collect_sections(
             {
-                "quote": _with_concurrency(semaphore, quote()),
-                "bars_10d": _with_concurrency(
+                "quote": with_concurrency(semaphore, quote()),
+                "bars_10d": with_concurrency(
                     semaphore,
                     self._execute_public(
                         KlineRequest(
@@ -533,7 +495,7 @@ class StockAnalysisAggregator(_AggregateReader):
                         abort_signal,
                     ),
                 ),
-                "fund_flow_10d": _with_concurrency(
+                "fund_flow_10d": with_concurrency(
                     semaphore,
                     self._execute_public(
                         StockMoneyFlowHistoryRequest(
@@ -544,14 +506,14 @@ class StockAnalysisAggregator(_AggregateReader):
                         abort_signal,
                     ),
                 ),
-                "financial_summary": _with_concurrency(
+                "financial_summary": with_concurrency(
                     semaphore,
                     self._execute_public(
                         FinancialsRequest(symbol=normalized_symbol, mode="latest"),
                         abort_signal,
                     ),
                 ),
-                "quarterly_financials": _with_concurrency(
+                "quarterly_financials": with_concurrency(
                     semaphore,
                     self._execute_public(
                         FinancialsRequest(
@@ -563,21 +525,21 @@ class StockAnalysisAggregator(_AggregateReader):
                         abort_signal,
                     ),
                 ),
-                "shareholder_counts": _with_concurrency(
+                "shareholder_counts": with_concurrency(
                     semaphore,
                     self._execute_public(
                         ShareholdersRequest(symbol=normalized_symbol, page=1, limit=8),
                         abort_signal,
                     ),
                 ),
-                "valuation_percentiles": _with_concurrency(
+                "valuation_percentiles": with_concurrency(
                     semaphore,
                     self._execute_public(
                         ValuationRequest(symbol=normalized_symbol),
                         abort_signal,
                     ),
                 ),
-                "industry_comparison": _with_concurrency(
+                "industry_comparison": with_concurrency(
                     semaphore,
                     self._execute_public(
                         IndustryComparisonRequest(
@@ -588,7 +550,7 @@ class StockAnalysisAggregator(_AggregateReader):
                         abort_signal,
                     ),
                 ),
-                "supplementary_indicators": _with_concurrency(
+                "supplementary_indicators": with_concurrency(
                     semaphore,
                     self._execute_public(
                         OperatingIndicatorsRequest(
@@ -599,7 +561,7 @@ class StockAnalysisAggregator(_AggregateReader):
                         abort_signal,
                     ),
                 ),
-                "stock_reports": _with_concurrency(
+                "stock_reports": with_concurrency(
                     semaphore,
                     self._execute_public(
                         StockReportsRequest(
@@ -612,7 +574,7 @@ class StockAnalysisAggregator(_AggregateReader):
                         abort_signal,
                     ),
                 ),
-                "institutional_forecasts": _with_concurrency(
+                "institutional_forecasts": with_concurrency(
                     semaphore,
                     self._execute_public(
                         ForecastRequest(
@@ -624,14 +586,14 @@ class StockAnalysisAggregator(_AggregateReader):
                         abort_signal,
                     ),
                 ),
-                "rating_statistics": _with_concurrency(
+                "rating_statistics": with_concurrency(
                     semaphore,
                     self._execute_public(
                         RatingsRequest(symbol=normalized_symbol),
                         abort_signal,
                     ),
                 ),
-                "stock_news": _with_concurrency(
+                "stock_news": with_concurrency(
                     semaphore,
                     self._execute_public(
                         StockNewsRequest(symbol=normalized_symbol, page=1, limit=20),
@@ -671,9 +633,9 @@ class IndustrySnapshotAggregator(_AggregateReader):
         self, *, abort_signal: AbortSignal | None = None
     ) -> dict[str, object]:
         semaphore = asyncio.Semaphore(self.max_concurrency)
-        sections, errors = await _collect_sections(
+        sections, errors = await collect_sections(
             {
-                "industry_money_flow": _with_concurrency(
+                "industry_money_flow": with_concurrency(
                     semaphore,
                     self._execute_public(
                         SectorMoneyFlowRequest(
@@ -684,7 +646,7 @@ class IndustrySnapshotAggregator(_AggregateReader):
                         abort_signal,
                     ),
                 ),
-                "concept_money_flow": _with_concurrency(
+                "concept_money_flow": with_concurrency(
                     semaphore,
                     self._execute_public(
                         SectorMoneyFlowRequest(
@@ -695,7 +657,7 @@ class IndustrySnapshotAggregator(_AggregateReader):
                         abort_signal,
                     ),
                 ),
-                "top_news": _with_concurrency(
+                "top_news": with_concurrency(
                     semaphore,
                     self._execute_public(
                         NewsFeedRequest(

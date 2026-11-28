@@ -7,6 +7,8 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
+from typing import Any
 
 from backend.stock_api.public.cancellation import (
     CancellationToken as AbortSignal,
@@ -25,6 +27,7 @@ from backend.stock_api.public.contracts import (
     IntradayRequest,
     KlineRequest,
     MarketBreadthRequest,
+    MarketDataRequest,
     MarketReportsRequest,
     NewsFeedRequest,
     NewsSearchRequest,
@@ -83,44 +86,246 @@ from backend.stock_api.public.providers.tencent import TencentAdapter
 
 _Operation = Callable[[float, AbortSignal | None], Awaitable[object]]
 _Normalizer = Callable[[object], NormalizedData]
-_TOTAL_TIMEOUTS = {
-    "market": 8.0,
-    "quote": 8.0,
-    "chart": 12.0,
-    "ranking": 12.0,
-    "money_flow": 12.0,
-    "fundamentals": 15.0,
-    "index": 12.0,
-    "research": 25.0,
-    "news": 12.0,
-}
-_UPSTREAM_REQUEST_TIMEOUTS = {
-    "market": 3.0,
-    "quote": 3.0,
-    "chart": 4.0,
-    "ranking": 4.0,
-    "money_flow": 4.0,
-    "fundamentals": 6.0,
-    "index": 4.0,
-    "research": 10.0,
-    "news": 4.0,
+_NormalizeRaw = Callable[..., NormalizedData]
+_Applies = Callable[[Any], bool]
+# category -> (total seconds for the operation, per upstream request seconds)
+_TIMEOUTS: dict[str, tuple[float, float]] = {
+    "market": (8.0, 3.0),
+    "quote": (8.0, 3.0),
+    "chart": (12.0, 4.0),
+    "ranking": (12.0, 4.0),
+    "money_flow": (12.0, 4.0),
+    "fundamentals": (15.0, 6.0),
+    "index": (12.0, 4.0),
+    "research": (25.0, 10.0),
+    "news": (12.0, 4.0),
 }
 _PROVIDER_LABELS = {
     "eastmoney": "东方财富",
     "tencent": "腾讯财经",
     "sina": "新浪财经",
 }
+_RANKING_SORTS = frozenset({"price", "change_percent", "volume", "amount"})
+_TENCENT_RANKING_SORTS = frozenset({"price", "volume", "amount"})
+_EASTMONEY_FEEDS = frozenset({"headlines", "flash", "finance", "global"})
 
 
 @dataclass(frozen=True, slots=True)
 class RouteCandidate:
     provider: ProviderName
-    endpoint: str
     execute: _Operation
     normalize: _Normalizer
-    degraded: bool = False
-    warning: str | None = None
     fallback_on_empty: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class _Source:
+    """One declarative route row: provider, adapter method, normalizer, filter."""
+
+    provider: ProviderName
+    method: str
+    normalize: _NormalizeRaw
+    fallback_on_empty: bool = False
+    applies: _Applies = lambda _request: True
+
+
+def _src(
+    provider: ProviderName,
+    method: str,
+    normalize: _NormalizeRaw,
+    fallback: bool = False,
+    applies: _Applies = lambda _request: True,
+) -> _Source:
+    return _Source(provider, method, normalize, fallback, applies)
+
+
+def _kline(provider: ProviderName) -> _NormalizeRaw:
+    return partial(normalize_kline, provider)
+
+
+def _ranking(
+    provider: ProviderName, *, sectors: bool, local: bool = False
+) -> _NormalizeRaw:
+    return partial(
+        normalize_ranking,
+        provider,
+        sectors=sectors,
+        paginate_locally=local,
+    )
+
+
+def _ranged(request: Any) -> bool:
+    return bool(request.start_date is None and request.end_date is None)
+
+
+def _not_minute(request: Any) -> bool:
+    return bool(request.period != "1m")
+
+
+def _index_daily(request: Any) -> bool:
+    return not request.period.endswith("m")
+
+
+def _index_sina_kline(request: Any) -> bool:
+    return bool(request.period != "1m" and _ranged(request))
+
+
+def _index_minute(request: Any) -> bool:
+    return bool(request.period == "1m" and _ranged(request))
+
+
+def _sina_kline(request: Any) -> bool:
+    return bool(
+        request.period != "1m" and request.adjust == "none" and _ranged(request)
+    )
+
+
+def _tencent_stock_ranking(request: Any) -> bool:
+    return bool(request.market == "all_a" and request.sort in _TENCENT_RANKING_SORTS)
+
+
+def _sina_sector_ranking(request: Any) -> bool:
+    return bool(request.sector_type == "industry" and request.sort in _RANKING_SORTS)
+
+
+# The five-tuple rows live in these two tables: provider-specific fallback chains
+# and the closed set of EastMoney-only operations.
+_ROUTES: dict[type[MarketDataRequest], tuple[_Source, ...]] = {
+    MarketBreadthRequest: (
+        _src(
+            "eastmoney",
+            "breadth",
+            lambda raw, _request: normalize_breadth("eastmoney", raw),
+        ),
+    ),
+    IndexQuoteRequest: tuple(
+        _src(
+            provider,
+            "quote_snapshot",
+            partial(normalize_index_quotes, provider),
+            True,
+        )
+        for provider in ("tencent", "sina", "eastmoney")
+    ),
+    QuoteSnapshotRequest: tuple(
+        _src(provider, "quote_snapshot", partial(normalize_quotes, provider), True)
+        for provider in ("tencent", "sina", "eastmoney")
+    ),
+    IndexKlineRequest: (
+        _src("tencent", "kline", _kline("tencent"), True, _index_daily),
+        _src("sina", "kline", _kline("sina"), True, _index_sina_kline),
+        _src("eastmoney", "index_kline_1m", _kline("eastmoney"), True, _index_minute),
+        _src(
+            "eastmoney",
+            "kline",
+            _kline("eastmoney"),
+            True,
+            lambda request: not _index_minute(request),
+        ),
+    ),
+    KlineRequest: (
+        _src("tencent", "kline", _kline("tencent"), True, _not_minute),
+        _src("sina", "kline", _kline("sina"), True, _sina_kline),
+        _src("eastmoney", "kline", _kline("eastmoney"), True),
+    ),
+    IntradayRequest: (
+        _src(
+            "tencent",
+            "intraday",
+            partial(normalize_intraday, "tencent"),
+            True,
+            lambda request: request.days == 1,
+        ),
+        _src("eastmoney", "intraday", partial(normalize_intraday, "eastmoney"), True),
+    ),
+    StockRankingRequest: (
+        _src(
+            "tencent",
+            "stock_ranking",
+            _ranking("tencent", sectors=False),
+            True,
+            _tencent_stock_ranking,
+        ),
+        _src(
+            "sina",
+            "stock_ranking",
+            _ranking("sina", sectors=False),
+            True,
+            lambda request: request.sort in _RANKING_SORTS,
+        ),
+        _src("eastmoney", "stock_ranking", _ranking("eastmoney", sectors=False), True),
+    ),
+    SectorRankingRequest: (
+        _src(
+            "tencent",
+            "sector_ranking",
+            _ranking("tencent", sectors=True),
+            True,
+            lambda request: request.sort == "price",
+        ),
+        _src(
+            "sina",
+            "sector_ranking",
+            _ranking("sina", sectors=True, local=True),
+            True,
+            _sina_sector_ranking,
+        ),
+        _src("eastmoney", "sector_ranking", _ranking("eastmoney", sectors=True), True),
+    ),
+    StockMoneyFlowHistoryRequest: tuple(
+        _src(
+            provider,
+            "stock_money_flow_history",
+            partial(normalize_stock_money_flow, provider),
+            True,
+        )
+        for provider in ("sina", "eastmoney")
+    ),
+    StockMoneyFlowIntradayRequest: (
+        _src(
+            "eastmoney",
+            "stock_money_flow_intraday",
+            partial(normalize_stock_money_flow, "eastmoney"),
+        ),
+    ),
+    NewsFeedRequest: (
+        _src(
+            "eastmoney",
+            "feed",
+            partial(normalize_news_feed, "eastmoney"),
+            applies=lambda request: request.feed in _EASTMONEY_FEEDS,
+        ),
+        _src(
+            "sina",
+            "feed",
+            partial(normalize_news_feed, "sina"),
+            applies=lambda request: request.feed != "global",
+        ),
+    ),
+    StockNewsRequest: tuple(
+        _src(provider, "stock_news", partial(normalize_stock_news, provider))
+        for provider in ("tencent", "sina")
+    ),
+}
+
+_EASTMONEY_ONLY: dict[type[MarketDataRequest], tuple[str, _NormalizeRaw]] = {
+    SectorMoneyFlowRequest: ("sector_money_flow", normalize_sector_money_flow),
+    ConnectMoneyFlowRequest: ("connect_money_flow", normalize_connect_flow),
+    FinancialsRequest: ("financials", normalize_financials),
+    ShareholdersRequest: ("shareholders", normalize_shareholders),
+    ValuationRequest: ("valuation", normalize_valuation),
+    IndustryComparisonRequest: ("industry_comparison", normalize_industry_comparison),
+    OperatingIndicatorsRequest: (
+        "operating_indicators",
+        normalize_operating_indicators,
+    ),
+    MarketReportsRequest: ("market_reports", normalize_market_reports),
+    StockReportsRequest: ("stock_reports", normalize_stock_reports),
+    ForecastRequest: ("forecast", normalize_forecast),
+    RatingsRequest: ("ratings", normalize_ratings),
+    AnnouncementsRequest: ("announcements", normalize_announcements),
+    NewsSearchRequest: ("news_search", normalize_news_search),
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -141,27 +346,15 @@ class PublicStockRouter:
         request: PublicStockRequest,
         *,
         cancellation_token: AbortSignal | None = None,
-        diagnostic_provider: ProviderName | None = None,
     ) -> dict[str, object]:
         throw_if_aborted(cancellation_token)
         candidates = self.candidates_for(request)
-        if diagnostic_provider is not None:
-            if diagnostic_provider not in _PROVIDER_LABELS:
-                raise InvalidStockRequest("诊断数据源无效。")
-            candidates = [
-                candidate
-                for candidate in candidates
-                if candidate.provider == diagnostic_provider
-            ][:1]
-            if not candidates:
-                raise UnsupportedStockRequest(
-                    f"{request.operation} 不支持固定来源 {diagnostic_provider}。"
-                )
         if not candidates:
             raise UnsupportedStockRequest(f"{request.operation} 没有可用数据源。")
 
         category = request.operation.split(".", maxsplit=1)[0]
-        deadline = time.monotonic() + _TOTAL_TIMEOUTS[category]
+        total_timeout, upstream_timeout = _TIMEOUTS[category]
+        deadline = time.monotonic() + total_timeout
         attempted: list[ProviderName] = []
         failures = 0
         last_error: PublicStockDataError | None = None
@@ -176,7 +369,7 @@ class PublicStockRouter:
             if remaining <= 0:
                 last_error = UpstreamUnavailable("公开数据请求超过总超时。")
                 break
-            request_timeout = min(_UPSTREAM_REQUEST_TIMEOUTS[category], remaining)
+            request_timeout = min(upstream_timeout, remaining)
             error: PublicStockDataError
             try:
                 # Adapters may retry a primary URL with a fallback URL. Each HTTP
@@ -210,8 +403,6 @@ class PublicStockRouter:
                     warnings.append(
                         f"{previous}{status}，已使用{_PROVIDER_LABELS[candidate.provider]}。"
                     )
-                if candidate.warning:
-                    warnings.append(candidate.warning)
                 warnings.extend(normalized.warnings)
                 return {
                     "data": normalized.data,
@@ -220,7 +411,7 @@ class PublicStockRouter:
                         "source": candidate.provider,
                         "attempted_sources": attempted,
                         "fallback_used": fallback_used,
-                        "degraded": candidate.degraded or normalized.degraded,
+                        "degraded": normalized.degraded,
                         "fetched_at": _now_iso(),
                         "warnings": warnings,
                     },
@@ -237,530 +428,47 @@ class PublicStockRouter:
             failures += 1
             previous_provider = candidate.provider
             previous_empty = False
-            if diagnostic_provider is not None:
-                raise error
 
         if last_error is None:
             raise UpstreamUnavailable("公开数据源暂时不可用。")
         raise last_error
 
     def candidates_for(self, request: PublicStockRequest) -> list[RouteCandidate]:
-        eastmoney = self._adapters.eastmoney
-        tencent = self._adapters.tencent
-        sina = self._adapters.sina
-        if isinstance(request, MarketBreadthRequest):
-            return [
-                _candidate(
-                    "eastmoney",
-                    "em_market_breadth",
-                    eastmoney.breadth,
-                    request,
-                    lambda raw: normalize_breadth("eastmoney", raw),
-                )
-            ]
-        if isinstance(request, IndexQuoteRequest):
-            return [
-                _candidate(
-                    "tencent",
-                    "tx_index_quotes",
-                    tencent.quote_snapshot,
-                    request,
-                    lambda raw: normalize_index_quotes("tencent", raw, request),
-                    fallback_on_empty=True,
-                ),
-                _candidate(
-                    "sina",
-                    "sina_index_quotes",
-                    sina.quote_snapshot,
-                    request,
-                    lambda raw: normalize_index_quotes("sina", raw, request),
-                    fallback_on_empty=True,
-                ),
-                _candidate(
-                    "eastmoney",
-                    "em_index_quotes",
-                    eastmoney.quote_snapshot,
-                    request,
-                    lambda raw: normalize_index_quotes("eastmoney", raw, request),
-                    fallback_on_empty=True,
-                ),
-            ]
-        if isinstance(request, IndexKlineRequest):
-            index_candidates: list[RouteCandidate] = []
-            if not request.period.endswith("m"):
-                index_candidates.append(
-                    _candidate(
-                        "tencent",
-                        "tx_index_history",
-                        tencent.kline,
-                        request,
-                        lambda raw: normalize_kline("tencent", raw, request),
-                        fallback_on_empty=True,
-                    )
-                )
-            if (
-                request.period != "1m"
-                and request.start_date is None
-                and request.end_date is None
-            ):
-                index_candidates.append(
-                    _candidate(
-                        "sina",
-                        "sina_index_history",
-                        sina.kline,
-                        request,
-                        lambda raw: normalize_kline("sina", raw, request),
-                        fallback_on_empty=True,
-                    )
-                )
-            index_candidates.append(
-                _candidate(
-                    "eastmoney",
-                    "em_index_intraday"
-                    if request.period == "1m"
-                    and request.start_date is None
-                    and request.end_date is None
-                    else "em_index_history",
-                    eastmoney.index_kline_1m
-                    if request.period == "1m"
-                    and request.start_date is None
-                    and request.end_date is None
-                    else eastmoney.kline,
-                    request,
-                    lambda raw: normalize_kline("eastmoney", raw, request),
-                    fallback_on_empty=True,
-                )
-            )
-            return index_candidates
-        if isinstance(request, QuoteSnapshotRequest):
-            return [
-                _candidate(
-                    "tencent",
-                    "tx_realtime_quotes",
-                    tencent.quote_snapshot,
-                    request,
-                    lambda raw: normalize_quotes("tencent", raw, request),
-                    fallback_on_empty=True,
-                ),
-                _candidate(
-                    "sina",
-                    "sina_realtime_quotes",
-                    sina.quote_snapshot,
-                    request,
-                    lambda raw: normalize_quotes("sina", raw, request),
-                    fallback_on_empty=True,
-                ),
-                _candidate(
-                    "eastmoney",
-                    "em_realtime_quote"
-                    if len(request.symbols) == 1 and request.detail == "full"
-                    else "em_batch_quotes",
-                    eastmoney.quote_snapshot,
-                    request,
-                    lambda raw: normalize_quotes("eastmoney", raw, request),
-                    fallback_on_empty=True,
-                ),
-            ]
-        if isinstance(request, KlineRequest):
-            candidates: list[RouteCandidate] = []
-            if request.period != "1m":
-                candidates.append(
-                    _candidate(
-                        "tencent",
-                        "tx_price_history",
-                        tencent.kline,
-                        request,
-                        lambda raw: normalize_kline("tencent", raw, request),
-                        fallback_on_empty=True,
-                    )
-                )
-                if (
-                    request.adjust == "none"
-                    and request.start_date is None
-                    and request.end_date is None
-                ):
-                    candidates.append(
-                        _candidate(
-                            "sina",
-                            "sina_price_history",
-                            sina.kline,
-                            request,
-                            lambda raw: normalize_kline("sina", raw, request),
-                            fallback_on_empty=True,
-                        )
-                    )
+        request_type = type(request)
+        single = _EASTMONEY_ONLY.get(request_type)
+        sources = (_src("eastmoney", *single),) if single else _ROUTES.get(request_type)
+        if sources is None:
+            raise InvalidStockRequest("不支持的公开股票数据请求。")
+        candidates: list[RouteCandidate] = []
+        for source in sources:
+            if not source.applies(request):
+                continue
+            adapter = getattr(self._adapters, source.provider)
             candidates.append(
                 _candidate(
-                    "eastmoney",
-                    "em_price_history",
-                    eastmoney.kline,
+                    source.provider,
+                    getattr(adapter, source.method),
                     request,
-                    lambda raw: normalize_kline("eastmoney", raw, request),
-                    fallback_on_empty=True,
+                    _normalizer(source, request),
+                    fallback_on_empty=source.fallback_on_empty,
                 )
             )
-            return candidates
-        if isinstance(request, IntradayRequest):
-            candidates = []
-            if request.days == 1:
-                candidates.append(
-                    _candidate(
-                        "tencent",
-                        "tx_intraday_trends",
-                        tencent.intraday,
-                        request,
-                        lambda raw: normalize_intraday("tencent", raw, request),
-                        fallback_on_empty=True,
-                    )
-                )
-            candidates.append(
-                _candidate(
-                    "eastmoney",
-                    "em_intraday_trends",
-                    eastmoney.intraday,
-                    request,
-                    lambda raw: normalize_intraday("eastmoney", raw, request),
-                    fallback_on_empty=True,
-                )
-            )
-            return candidates
-        if isinstance(request, StockRankingRequest):
-            candidates = []
-            if request.market == "all_a" and request.sort in {
-                "price",
-                "volume",
-                "amount",
-            }:
-                candidates.append(
-                    _candidate(
-                        "tencent",
-                        "tx_stock_rank",
-                        tencent.stock_ranking,
-                        request,
-                        lambda raw: normalize_ranking(
-                            "tencent", raw, request, sectors=False
-                        ),
-                        fallback_on_empty=True,
-                    )
-                )
-            if request.sort in {"price", "change_percent", "volume", "amount"}:
-                candidates.append(
-                    _candidate(
-                        "sina",
-                        "sina_market_snapshot",
-                        sina.stock_ranking,
-                        request,
-                        lambda raw: normalize_ranking(
-                            "sina", raw, request, sectors=False
-                        ),
-                        fallback_on_empty=True,
-                    )
-                )
-            candidates.append(
-                _candidate(
-                    "eastmoney",
-                    "em_market_snapshot",
-                    eastmoney.stock_ranking,
-                    request,
-                    lambda raw: normalize_ranking(
-                        "eastmoney", raw, request, sectors=False
-                    ),
-                    fallback_on_empty=True,
-                )
-            )
-            return candidates
-        if isinstance(request, SectorRankingRequest):
-            candidates = []
-            if request.sort == "price":
-                candidates.append(
-                    _candidate(
-                        "tencent",
-                        "tx_sector_rank",
-                        tencent.sector_ranking,
-                        request,
-                        lambda raw: normalize_ranking(
-                            "tencent", raw, request, sectors=True
-                        ),
-                        fallback_on_empty=True,
-                    )
-                )
-            if request.sector_type == "industry" and request.sort in {
-                "price",
-                "change_percent",
-                "volume",
-                "amount",
-            }:
-                candidates.append(
-                    _candidate(
-                        "sina",
-                        "sina_industry_overview",
-                        sina.sector_ranking,
-                        request,
-                        lambda raw: normalize_ranking(
-                            "sina", raw, request, sectors=True, paginate_locally=True
-                        ),
-                        fallback_on_empty=True,
-                    )
-                )
-            candidates.append(
-                _candidate(
-                    "eastmoney",
-                    "em_market_snapshot",
-                    eastmoney.sector_ranking,
-                    request,
-                    lambda raw: normalize_ranking(
-                        "eastmoney", raw, request, sectors=True
-                    ),
-                    fallback_on_empty=True,
-                )
-            )
-            return candidates
-        if isinstance(request, StockMoneyFlowHistoryRequest):
-            return [
-                _candidate(
-                    "sina",
-                    "sina_stock_money_flow",
-                    sina.stock_money_flow_history,
-                    request,
-                    lambda raw: normalize_stock_money_flow("sina", raw, request),
-                    fallback_on_empty=True,
-                ),
-                _candidate(
-                    "eastmoney",
-                    "em_money_flow_history",
-                    eastmoney.stock_money_flow_history,
-                    request,
-                    lambda raw: normalize_stock_money_flow("eastmoney", raw, request),
-                    fallback_on_empty=True,
-                ),
-            ]
-        if isinstance(request, StockMoneyFlowIntradayRequest):
-            return [
-                _candidate(
-                    "eastmoney",
-                    "em_money_flow_intraday",
-                    eastmoney.stock_money_flow_intraday,
-                    request,
-                    lambda raw: normalize_stock_money_flow("eastmoney", raw, request),
-                )
-            ]
-        if isinstance(request, SectorMoneyFlowRequest):
-            return [
-                _candidate(
-                    "eastmoney",
-                    "em_market_snapshot",
-                    eastmoney.sector_money_flow,
-                    request,
-                    lambda raw: normalize_sector_money_flow(raw, request),
-                )
-            ]
-        if isinstance(request, ConnectMoneyFlowRequest):
-            return [
-                _candidate(
-                    "eastmoney",
-                    "em_connect_flow",
-                    eastmoney.connect_money_flow,
-                    request,
-                    lambda raw: normalize_connect_flow(raw, request),
-                )
-            ]
-        if isinstance(request, FinancialsRequest):
-            return [
-                _candidate(
-                    "eastmoney",
-                    "em_financial_summary"
-                    if request.mode == "latest"
-                    else "em_quarterly_financials",
-                    eastmoney.financials,
-                    request,
-                    lambda raw: normalize_financials(raw, request),
-                )
-            ]
-        if isinstance(request, ShareholdersRequest):
-            return [
-                _candidate(
-                    "eastmoney",
-                    "em_shareholder_counts",
-                    eastmoney.shareholders,
-                    request,
-                    lambda raw: normalize_shareholders(raw, request),
-                )
-            ]
-        if isinstance(request, ValuationRequest):
-            return [
-                _candidate(
-                    "eastmoney",
-                    "em_valuation_percentiles",
-                    eastmoney.valuation,
-                    request,
-                    lambda raw: normalize_valuation(raw, request),
-                )
-            ]
-        if isinstance(request, IndustryComparisonRequest):
-            return [
-                _candidate(
-                    "eastmoney",
-                    "em_industry_comparison",
-                    eastmoney.industry_comparison,
-                    request,
-                    lambda raw: normalize_industry_comparison(raw, request),
-                )
-            ]
-        if isinstance(request, OperatingIndicatorsRequest):
-            return [
-                _candidate(
-                    "eastmoney",
-                    "em_supplementary_indicators",
-                    eastmoney.operating_indicators,
-                    request,
-                    lambda raw: normalize_operating_indicators(raw, request),
-                )
-            ]
-        if isinstance(request, MarketReportsRequest):
-            return [
-                _candidate(
-                    "eastmoney",
-                    f"em_{request.category}_reports",
-                    eastmoney.market_reports,
-                    request,
-                    lambda raw: normalize_market_reports(raw, request),
-                )
-            ]
-        if isinstance(request, StockReportsRequest):
-            return [
-                _candidate(
-                    "eastmoney",
-                    "em_stock_reports",
-                    eastmoney.stock_reports,
-                    request,
-                    lambda raw: normalize_stock_reports(raw, request),
-                )
-            ]
-        if isinstance(request, ForecastRequest):
-            return [
-                _candidate(
-                    "eastmoney",
-                    "em_profit_forecast"
-                    if request.mode == "summary"
-                    else "em_institutional_forecasts",
-                    eastmoney.forecast,
-                    request,
-                    lambda raw: normalize_forecast(raw, request),
-                )
-            ]
-        if isinstance(request, RatingsRequest):
-            return [
-                _candidate(
-                    "eastmoney",
-                    "em_rating_statistics",
-                    eastmoney.ratings,
-                    request,
-                    lambda raw: normalize_ratings(raw, request),
-                )
-            ]
-        if isinstance(request, NewsFeedRequest):
-            if request.feed in {"headlines", "flash"}:
-                return [
-                    _candidate(
-                        "eastmoney",
-                        "em_top_news" if request.feed == "headlines" else "em_kuaixun",
-                        eastmoney.feed,
-                        request,
-                        lambda raw: normalize_news_feed("eastmoney", raw, request),
-                    ),
-                    _candidate(
-                        "sina",
-                        "sina_rolling_news",
-                        sina.feed,
-                        request,
-                        lambda raw: normalize_news_feed("sina", raw, request),
-                    ),
-                ]
-            if request.feed == "finance":
-                return [
-                    _candidate(
-                        "eastmoney",
-                        "em_channel_news",
-                        eastmoney.feed,
-                        request,
-                        lambda raw: normalize_news_feed("eastmoney", raw, request),
-                    ),
-                    _candidate(
-                        "sina",
-                        "sina_rolling_news",
-                        sina.feed,
-                        request,
-                        lambda raw: normalize_news_feed("sina", raw, request),
-                    ),
-                ]
-            if request.feed == "global":
-                return [
-                    _candidate(
-                        "eastmoney",
-                        "em_channel_news",
-                        eastmoney.feed,
-                        request,
-                        lambda raw: normalize_news_feed("eastmoney", raw, request),
-                    )
-                ]
-            return [
-                _candidate(
-                    "sina",
-                    "sina_rolling_news",
-                    sina.feed,
-                    request,
-                    lambda raw: normalize_news_feed("sina", raw, request),
-                )
-            ]
-        if isinstance(request, StockNewsRequest):
-            return [
-                _candidate(
-                    "tencent",
-                    "tx_stock_news",
-                    tencent.stock_news,
-                    request,
-                    lambda raw: normalize_stock_news("tencent", raw, request),
-                ),
-                _candidate(
-                    "sina",
-                    "sina_stock_news_page",
-                    sina.stock_news,
-                    request,
-                    lambda raw: normalize_stock_news("sina", raw, request),
-                ),
-            ]
-        if isinstance(request, AnnouncementsRequest):
-            return [
-                _candidate(
-                    "eastmoney",
-                    "em_stock_announcements",
-                    eastmoney.announcements,
-                    request,
-                    lambda raw: normalize_announcements(raw, request),
-                )
-            ]
-        if isinstance(request, NewsSearchRequest):
-            return [
-                _candidate(
-                    "eastmoney",
-                    "em_global_search",
-                    eastmoney.news_search,
-                    request,
-                    lambda raw: normalize_news_search(raw, request),
-                )
-            ]
-        raise InvalidStockRequest("不支持的公开股票数据请求。")
+        return candidates
+
+
+def _normalizer(source: _Source, request: PublicStockRequest) -> _Normalizer:
+    def normalize(raw: object) -> NormalizedData:
+        return source.normalize(raw, request)
+
+    return normalize
 
 
 def _candidate(
     provider: ProviderName,
-    endpoint: str,
     method: Callable[..., Awaitable[object]],
     request: PublicStockRequest,
     normalize: _Normalizer,
     *,
-    degraded: bool = False,
-    warning: str | None = None,
     fallback_on_empty: bool = False,
 ) -> RouteCandidate:
     async def execute(
@@ -774,11 +482,8 @@ def _candidate(
 
     return RouteCandidate(
         provider=provider,
-        endpoint=endpoint,
         execute=execute,
         normalize=normalize,
-        degraded=degraded,
-        warning=warning,
         fallback_on_empty=fallback_on_empty,
     )
 

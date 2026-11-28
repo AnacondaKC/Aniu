@@ -13,7 +13,6 @@ from backend.bootstrap.runtime_config import RuntimeConfig
 from backend.business.stock_api_logs.models import StockApiToolCall
 from backend.infra.db.models import StockApiCallLogModel
 from backend.infra.repositories.stock_api_call_log_repo import (
-    StockApiCallLogRecord,
     StockApiCallLogRepository,
 )
 
@@ -32,7 +31,7 @@ async def test_runtime_serializes_concurrent_tool_call_log_writes(
 
     async def tracked_append(
         self: StockApiCallLogRepository,
-        record: StockApiCallLogRecord,
+        record: StockApiToolCall,
     ) -> None:
         nonlocal active_writes, peak_writes
         active_writes += 1

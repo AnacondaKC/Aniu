@@ -57,7 +57,7 @@ export function stepLiveText(
   liveStepDeltaByStepId: Record<string, string>,
 ) {
   const key = liveKey(stage.stage_id, step.step_id);
-  const live = liveStepDeltaByStepId[key] ?? liveStepDeltaByStepId[step.step_id] ?? "";
+  const live = liveStepDeltaByStepId[key] ?? "";
   return `${step.content ?? ""}${live}`;
 }
 

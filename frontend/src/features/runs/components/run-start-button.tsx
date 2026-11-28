@@ -8,6 +8,7 @@ import { getErrorMessage } from "@/lib/format";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import type { RunDetail } from "@/lib/api-types";
+import { accountKeys } from "@/features/dashboard/query-keys";
 import { runKeys } from "@/features/runs/query-keys";
 
 type RunStartButtonProps = {
@@ -39,7 +40,7 @@ export function RunStartButton({
     onSuccess: (run) => {
       toast.success(`运行 ${run.task_id} 已启动`);
       void queryClient.invalidateQueries({ queryKey: runKeys.all });
-      void queryClient.invalidateQueries({ queryKey: ["account"] });
+      void queryClient.invalidateQueries({ queryKey: accountKeys.all });
       if (onStarted) {
         onStarted(run);
       } else {
@@ -56,7 +57,7 @@ export function RunStartButton({
     onSuccess: () => {
       toast.success("已请求停止运行");
       void queryClient.invalidateQueries({ queryKey: runKeys.all });
-      void queryClient.invalidateQueries({ queryKey: ["account"] });
+      void queryClient.invalidateQueries({ queryKey: accountKeys.all });
     },
     onError: (error, runId) => {
       onStopFailed?.(runId);

@@ -20,13 +20,14 @@ import { Button } from "@/components/ui/button";
 import { SecretInput } from "@/components/ui/secret-input";
 import { ConfigurationConflictDialog } from "@/features/settings/components/configuration-conflict-dialog";
 import { ConfigurationReloadNotice } from "@/features/settings/components/configuration-reload-notice";
+import { settingsKeys } from "@/features/settings/query-keys";
+import { useConfigurationConflict } from "@/features/settings/use-configuration-conflict";
 import { getSettings, updateSettings } from "@/lib/api";
 import { requireRevision } from "@/lib/configuration-revision";
 import { getErrorMessage } from "@/lib/format";
-import { isApiConflictError, type ApiConflictError } from "@/lib/openapi-client";
 import { cn } from "@/lib/utils";
 
-const SETTINGS_QUERY_KEY = ["settings"] as const;
+const SETTINGS_QUERY_KEY = settingsKeys.all;
 
 function MxStatusBadge({ configured }: { configured: boolean }) {
   return (
@@ -53,19 +54,13 @@ function MxStatusBadge({ configured }: { configured: boolean }) {
 export function MxSettingsPage() {
   const queryClient = useQueryClient();
   const [apiKeyDraft, setApiKeyDraft] = useState("");
-  const [conflict, setConflict] = useState<ApiConflictError | null>(null);
-  const [needsReload, setNeedsReload] = useState(false);
   const settingsQuery = useQuery({ queryKey: SETTINGS_QUERY_KEY, queryFn: getSettings });
   const settings = settingsQuery.data;
-
-  const reportWriteError = (error: unknown) => {
-    if (isApiConflictError(error)) {
-      setConflict(error);
-      setNeedsReload(true);
-      return;
-    }
-    toast.error(getErrorMessage(error));
-  };
+  const { conflict, needsReload, reportWriteError, reloadServerConfiguration, dismissConflict } =
+    useConfigurationConflict({
+      refetch: () => settingsQuery.refetch(),
+      onReloaded: () => setApiKeyDraft(""),
+    });
 
   const updateMutation = useMutation({
     mutationFn: updateSettings,
@@ -76,14 +71,6 @@ export function MxSettingsPage() {
     },
     onError: reportWriteError,
   });
-
-  const reloadServerConfiguration = async () => {
-    const result = await settingsQuery.refetch();
-    if (result.isError || result.data === undefined) return;
-    setApiKeyDraft("");
-    setNeedsReload(false);
-    setConflict(null);
-  };
 
   if (settingsQuery.isLoading) {
     return <QueryLoadingState label="正在加载妙想设置…" />;
@@ -188,7 +175,7 @@ export function MxSettingsPage() {
 
       <ConfigurationConflictDialog
         conflict={conflict}
-        onKeepLocal={() => setConflict(null)}
+        onKeepLocal={dismissConflict}
         onReload={reloadServerConfiguration}
       />
     </section>

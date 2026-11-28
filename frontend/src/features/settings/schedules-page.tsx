@@ -3,29 +3,33 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
 import { createSchedule, listSchedules, updateSchedule } from "@/lib/api";
-import { getErrorMessage } from "@/lib/format";
-import { isApiConflictError, type ApiConflictError } from "@/lib/openapi-client";
 import { QueryErrorState, QueryLoadingState } from "@/components/query-state";
+import { StaleDataNotice } from "@/components/stale-data-notice";
 import { ConfigurationConflictDialog } from "@/features/settings/components/configuration-conflict-dialog";
 import { ConfigurationReloadNotice } from "@/features/settings/components/configuration-reload-notice";
 import {
   ScheduleSettingsCards,
   type ScheduleSubmission,
 } from "@/features/settings/components/schedule-settings-cards";
+import { scheduleKeys } from "@/features/settings/query-keys";
+import { useConfigurationConflict } from "@/features/settings/use-configuration-conflict";
 
-const SCHEDULES_QUERY_KEY = ["schedules"] as const;
+const SCHEDULES_QUERY_KEY = scheduleKeys.all;
 
 /** Trading-window schedules: recurring pipeline runs during market hours. */
 export function TradingSchedulesPage() {
   const queryClient = useQueryClient();
-  const [conflict, setConflict] = useState<ApiConflictError | null>(null);
-  const [needsReload, setNeedsReload] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
   const schedulesQuery = useQuery({
     queryKey: SCHEDULES_QUERY_KEY,
     queryFn: listSchedules,
   });
   const schedulesReady = schedulesQuery.isSuccess && schedulesQuery.data !== undefined;
+  const { conflict, needsReload, reportWriteError, reloadServerConfiguration, dismissConflict } =
+    useConfigurationConflict({
+      refetch: () => schedulesQuery.refetch(),
+      onReloaded: () => setReloadKey((value) => value + 1),
+    });
 
   const scheduleMutation = useMutation({
     mutationFn: (submission: ScheduleSubmission) =>
@@ -46,22 +50,8 @@ export function TradingSchedulesPage() {
       );
       toast.success("调度计划已保存");
     },
-    onError: (error) => {
-      if (isApiConflictError(error)) {
-        setConflict(error);
-        setNeedsReload(true);
-        return;
-      }
-      toast.error(getErrorMessage(error));
-    },
+    onError: reportWriteError,
   });
-  const reloadServerConfiguration = async () => {
-    const result = await schedulesQuery.refetch();
-    if (result.isError || result.data === undefined) return;
-    setNeedsReload(false);
-    setConflict(null);
-    setReloadKey((value) => value + 1);
-  };
 
   return (
     <section className="flex flex-col gap-4" aria-label="交易任务内容">
@@ -75,14 +65,7 @@ export function TradingSchedulesPage() {
         />
       ) : (
         <div className="flex flex-col gap-6">
-          {schedulesQuery.isError ? (
-            <div
-              role="alert"
-              className="rounded-md border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-800"
-            >
-              正在显示上次成功加载的调度计划；后台刷新失败。
-            </div>
-          ) : null}
+          {schedulesQuery.isError ? <StaleDataNotice resource="调度计划" /> : null}
           <ConfigurationReloadNotice
             visible={needsReload && conflict === null}
             onReload={reloadServerConfiguration}
@@ -99,7 +82,7 @@ export function TradingSchedulesPage() {
 
       <ConfigurationConflictDialog
         conflict={conflict}
-        onKeepLocal={() => setConflict(null)}
+        onKeepLocal={dismissConflict}
         onReload={reloadServerConfiguration}
       />
     </section>

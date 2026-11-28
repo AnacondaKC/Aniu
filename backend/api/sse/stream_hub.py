@@ -21,12 +21,33 @@ from backend.business.runs.queries import GetRunDetailQuery
 SSE_SCHEMA_VERSION = 3
 
 
+def encode_sse_message(message: object) -> str:
+    payload = json.dumps(
+        jsonable_encoder(message),
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return (b"data: " + payload + b"\n\n").decode("utf-8")
+
+
+@dataclass(frozen=True, slots=True)
+class StreamFrame:
+    """One stream message together with its encoded SSE frame."""
+
+    message: dict[str, Any]
+    sse: str
+
+    @classmethod
+    def encode(cls, message: dict[str, Any]) -> StreamFrame:
+        return cls(message, encode_sse_message(message))
+
+
 @dataclass(frozen=True, slots=True)
 class RunStreamSubscription:
-    queue: asyncio.Queue[dict[str, Any]]
+    queue: asyncio.Queue[StreamFrame]
     stream_id: str
     event_seq: int
-    replay: tuple[dict[str, Any], ...] = ()
+    replay: tuple[StreamFrame, ...] = ()
 
 
 router = APIRouter(
@@ -49,13 +70,12 @@ class StreamHub:
         self._queue_maxsize = queue_maxsize
         self._history_maxsize = max(history_maxsize, queue_maxsize)
         self._history_run_maxsize = max(1, history_run_maxsize)
-        self._run_streams: dict[int, set[asyncio.Queue[dict[str, Any]]]] = {}
+        self._run_streams: dict[int, set[asyncio.Queue[StreamFrame]]] = {}
         self._stream_ids: dict[int, str] = {}
         self._event_seq: dict[int, int] = {}
-        self._history: dict[int, deque[dict[str, Any]]] = {}
+        self._history: dict[int, deque[StreamFrame]] = {}
         self._replay_runs: OrderedDict[int, None] = OrderedDict()
-        self._terminal_messages: dict[int, dict[str, Any]] = {}
-        self._lock = asyncio.Lock()
+        self._terminal_messages: dict[int, StreamFrame] = {}
 
     async def subscribe_run(
         self,
@@ -64,86 +84,78 @@ class StreamHub:
         stream_id: str | None = None,
         after_seq: int | None = None,
     ) -> RunStreamSubscription:
-        queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(
-            maxsize=self._queue_maxsize
+        queue: asyncio.Queue[StreamFrame] = asyncio.Queue(maxsize=self._queue_maxsize)
+        self._run_streams.setdefault(run_id, set()).add(queue)
+        self._track_run_locked(run_id)
+        current_stream_id = self._stream_ids[run_id]
+        event_seq = self._event_seq.setdefault(run_id, 0)
+        replay = self._replay_locked(
+            run_id,
+            stream_id=stream_id,
+            current_stream_id=current_stream_id,
+            after_seq=after_seq,
+            event_seq=event_seq,
         )
-        async with self._lock:
-            self._run_streams.setdefault(run_id, set()).add(queue)
-            self._track_run_locked(run_id)
-            current_stream_id = self._stream_ids[run_id]
-            event_seq = self._event_seq.setdefault(run_id, 0)
-            replay = self._replay_locked(
-                run_id,
-                stream_id=stream_id,
-                current_stream_id=current_stream_id,
-                after_seq=after_seq,
-                event_seq=event_seq,
-            )
-            return RunStreamSubscription(
-                queue=queue,
-                stream_id=current_stream_id,
-                event_seq=event_seq,
-                replay=replay,
-            )
+        return RunStreamSubscription(
+            queue=queue,
+            stream_id=current_stream_id,
+            event_seq=event_seq,
+            replay=replay,
+        )
 
     async def unsubscribe_run(
         self,
         run_id: int,
-        queue: asyncio.Queue[dict[str, Any]],
+        queue: asyncio.Queue[StreamFrame],
         *,
         clear_if_empty: bool = False,
     ) -> None:
-        async with self._lock:
-            subscribers = self._run_streams.get(run_id)
-            if subscribers is None:
-                return
-            subscribers.discard(queue)
-            if not subscribers:
-                self._run_streams.pop(run_id, None)
-                if clear_if_empty:
-                    self._clear_replay_locked(run_id)
-                elif (
-                    run_id in self._replay_runs
-                    and len(self._replay_runs) > self._history_run_maxsize
-                ):
-                    self._clear_replay_locked(run_id)
-                elif run_id not in self._replay_runs:
-                    self._clear_generation_locked(run_id)
+        subscribers = self._run_streams.get(run_id)
+        if subscribers is None:
+            return
+        subscribers.discard(queue)
+        if not subscribers:
+            self._run_streams.pop(run_id, None)
+            if clear_if_empty:
+                self._clear_replay_locked(run_id)
+            elif (
+                run_id in self._replay_runs
+                and len(self._replay_runs) > self._history_run_maxsize
+            ):
+                self._clear_replay_locked(run_id)
+            elif run_id not in self._replay_runs:
+                self._clear_generation_locked(run_id)
 
     async def finish_run(
         self, run_id: int, *, snapshot: object | None = None
-    ) -> dict[str, Any] | None:
+    ) -> StreamFrame | None:
         """Release replay data and optionally build one final checkpoint."""
 
-        async with self._lock:
-            existing = self._terminal_messages.get(run_id)
-            if existing is not None:
-                self._clear_replay_locked(run_id)
-                return existing
-            message: dict[str, Any] | None = None
-            stream_id = self._stream_ids.get(run_id)
-            if snapshot is not None and stream_id is not None:
-                message = wrap_checkpoint(
+        existing = self._terminal_messages.get(run_id)
+        if existing is not None:
+            self._clear_replay_locked(run_id)
+            return existing
+        frame: StreamFrame | None = None
+        stream_id = self._stream_ids.get(run_id)
+        if snapshot is not None and stream_id is not None:
+            frame = StreamFrame.encode(
+                wrap_checkpoint(
                     run_id,
                     snapshot,
                     stream_id=stream_id,
                     event_seq=self._next_seq_locked(run_id),
                 )
-            if message is not None:
-                self._terminal_messages[run_id] = message
-                self._publish_locked(run_id, message)
-            self._clear_replay_locked(run_id)
-            return message
+            )
+        if frame is not None:
+            self._terminal_messages[run_id] = frame
+            self._publish_locked(run_id, frame)
+        self._clear_replay_locked(run_id)
+        return frame
 
     def has_subscribers(self, run_id: int) -> bool:
         """Synchronously report whether any client is streaming this run."""
 
         return bool(self._run_streams.get(run_id))
-
-    def current_seq(self, run_id: int) -> int:
-        """Return the last published event_seq for a run (0 if none)."""
-
-        return self._event_seq.get(run_id, 0)
 
     async def publish_snapshot(self, run_id: int, snapshot: object) -> None:
         """Publish a complete checkpoint."""
@@ -154,23 +166,23 @@ class StreamHub:
             else getattr(snapshot, "status", None)
         )
         is_terminal = status not in {None, "RUNNING"}
-        async with self._lock:
-            if run_id in self._terminal_messages:
-                self._clear_replay_locked(run_id)
-                return
-            if run_id in self._replay_runs:
-                event_seq = self._next_seq_locked(run_id)
-                message = wrap_checkpoint(
+        if run_id in self._terminal_messages:
+            self._clear_replay_locked(run_id)
+            return
+        if run_id in self._replay_runs:
+            frame = StreamFrame.encode(
+                wrap_checkpoint(
                     run_id,
                     snapshot,
                     stream_id=self._stream_ids[run_id],
-                    event_seq=event_seq,
+                    event_seq=self._next_seq_locked(run_id),
                 )
-                self._publish_locked(run_id, message)
-                if is_terminal:
-                    self._terminal_messages[run_id] = message
+            )
+            self._publish_locked(run_id, frame)
             if is_terminal:
-                self._clear_replay_locked(run_id)
+                self._terminal_messages[run_id] = frame
+        if is_terminal:
+            self._clear_replay_locked(run_id)
 
     async def publish_trace_step_delta(
         self,
@@ -181,26 +193,24 @@ class StreamHub:
         channel: str,
         delta: str,
     ) -> None:
-        if not delta:
+        if not delta or run_id not in self._replay_runs:
             return
-        async with self._lock:
-            if run_id not in self._replay_runs:
-                return
-            event_seq = self._next_seq_locked(run_id)
-            self._publish_locked(
-                run_id,
+        self._publish_locked(
+            run_id,
+            StreamFrame.encode(
                 {
                     "schema_version": SSE_SCHEMA_VERSION,
                     "kind": "trace_delta",
                     "stream_id": self._stream_ids[run_id],
-                    "event_seq": event_seq,
+                    "event_seq": self._next_seq_locked(run_id),
                     "run_id": run_id,
                     "stage_id": stage_id,
                     "step_id": step_id,
                     "channel": channel,
                     "delta": delta,
-                },
-            )
+                }
+            ),
+        )
 
     def _track_run_locked(self, run_id: int) -> None:
         self._stream_ids.setdefault(run_id, uuid4().hex)
@@ -232,12 +242,10 @@ class StreamHub:
         self._event_seq[run_id] = current
         return current
 
-    def _publish_locked(self, run_id: int, message: dict[str, Any]) -> None:
-        history = self._history.setdefault(
-            run_id,
-            deque(maxlen=self._history_maxsize),
+    def _publish_locked(self, run_id: int, frame: StreamFrame) -> None:
+        self._history.setdefault(run_id, deque(maxlen=self._history_maxsize)).append(
+            frame
         )
-        history.append(message)
         for queue in tuple(self._run_streams.get(run_id, set())):
             while queue.full():
                 try:
@@ -245,7 +253,7 @@ class StreamHub:
                 except asyncio.QueueEmpty:
                     break
             try:
-                queue.put_nowait(message)
+                queue.put_nowait(frame)
             except asyncio.QueueFull:
                 continue
 
@@ -257,7 +265,7 @@ class StreamHub:
         current_stream_id: str,
         after_seq: int | None,
         event_seq: int,
-    ) -> tuple[dict[str, Any], ...]:
+    ) -> tuple[StreamFrame, ...]:
         if (
             stream_id != current_stream_id
             or after_seq is None
@@ -265,34 +273,21 @@ class StreamHub:
         ):
             return ()
         replay = tuple(
-            message
-            for message in self._history.get(run_id, ())
-            if int(message["event_seq"]) > after_seq
+            frame
+            for frame in self._history.get(run_id, ())
+            if int(frame.message["event_seq"]) > after_seq
         )
         if not replay:
             return ()
         expected = list(range(after_seq + 1, event_seq + 1))
-        actual = [int(message["event_seq"]) for message in replay]
+        actual = [int(frame.message["event_seq"]) for frame in replay]
         return replay if actual == expected else ()
-
-
-def _json_bytes(value: object) -> bytes:
-    return json.dumps(
-        jsonable_encoder(value),
-        ensure_ascii=False,
-        separators=(",", ":"),
-    ).encode("utf-8")
 
 
 def _checkpoint_snapshot(snapshot: object) -> object:
     """Encode a complete live snapshot without removing bodies or steps."""
 
     return jsonable_encoder(snapshot)
-
-
-def encode_sse_message(message: object) -> str:
-    payload = _json_bytes(message)
-    return (b"data: " + payload + b"\n\n").decode("utf-8")
 
 
 def keepalive_frame() -> str:
@@ -362,36 +357,41 @@ async def stream_run_snapshot(
         if initial_snapshot.status != "RUNNING"
         else None
     )
-    initial_checkpoint = terminal_checkpoint or wrap_checkpoint(
-        run_id,
-        initial_snapshot,
-        stream_id=subscription.stream_id,
-        event_seq=subscription.event_seq,
+    initial_checkpoint = terminal_checkpoint or StreamFrame.encode(
+        wrap_checkpoint(
+            run_id,
+            initial_snapshot,
+            stream_id=subscription.stream_id,
+            event_seq=subscription.event_seq,
+        )
     )
 
     async def event_source() -> AsyncIterator[str]:
         try:
             if subscription.replay:
-                for message in subscription.replay:
-                    yield encode_sse_message(message)
+                for frame in subscription.replay:
+                    yield frame.sse
             else:
-                yield encode_sse_message(initial_checkpoint)
+                yield initial_checkpoint.sse
             if terminal_checkpoint is not None:
                 if subscription.replay:
-                    yield encode_sse_message(terminal_checkpoint)
+                    yield terminal_checkpoint.sse
                 return
             while True:
                 if await request.is_disconnected():
                     break
                 try:
-                    message = await asyncio.wait_for(
+                    frame = await asyncio.wait_for(
                         subscription.queue.get(),
                         timeout=15.0,
                     )
                 except TimeoutError:
                     yield keepalive_frame()
                     continue
-                yield encode_sse_message(message)
+                yield frame.sse
+                # Drain whatever queued up while the previous frame was sent.
+                while not subscription.queue.empty():
+                    yield subscription.queue.get_nowait().sse
         finally:
             await stream_hub.unsubscribe_run(run_id, subscription.queue)
 

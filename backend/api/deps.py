@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Annotated, Protocol, cast
 
 from fastapi import Depends, Request
@@ -22,10 +23,16 @@ from backend.business.stock_api_logs.service import StockApiLogService
 __all__ = ["get_db_session", "get_session_factory"]
 
 
+class DreamJobSyncPort(Protocol):
+    async def sync_memory_dream_job(
+        self, schedule_time: str = ...
+    ) -> datetime | None: ...
+
+
 class ApiRuntimePort(Protocol):
     run_worker: object | None
     dream_worker: object | None
-    job_runner: object | None
+    job_runner: DreamJobSyncPort | None
 
     def run_service(self, session: AsyncSession) -> RunService: ...
 
@@ -42,6 +49,8 @@ class ApiRuntimePort(Protocol):
     def market_overview_query(self) -> MarketOverviewQueryPort: ...
 
     def settings_service(self, session: AsyncSession) -> SettingsService: ...
+
+    def invalidate_mx_api_key(self) -> None: ...
 
     def model_channel_service(self, session: AsyncSession) -> ModelChannelService: ...
 

@@ -76,10 +76,8 @@ class RunReport:
             self.content_key: self.content,
             **_summarize_tool_activity(self.tool_activity),
             "trade_count": sum(
-                _is_successful_trade_order(dict(activity))
-                for activity in self.tool_activity
+                _is_successful_trade_order(activity) for activity in self.tool_activity
             ),
-            "tool_activity": [dict(item) for item in self.tool_activity],
         }
 
 

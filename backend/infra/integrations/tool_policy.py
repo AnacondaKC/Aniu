@@ -6,7 +6,6 @@ from enum import StrEnum
 
 
 class SideEffectLevel(StrEnum):
-    NONE = "none"
     READ = "read"
     WRITE = "write"
 

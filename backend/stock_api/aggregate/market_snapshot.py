@@ -3,12 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-import inspect
-from collections.abc import Awaitable
 from dataclasses import dataclass
-from typing import cast
 
-from backend.stock_api import json_safe
+from backend.stock_api.aggregate.sections import collect_sections, with_concurrency
 from backend.stock_api.public import (
     IndexKlineRequest,
     IndexQuoteRequest,
@@ -34,40 +31,6 @@ MAJOR_INDICES: tuple[tuple[str, str], ...] = (
     ("000905.SH", "中证500"),
     ("000852.SH", "中证1000"),
 )
-
-
-async def _with_concurrency[T](
-    semaphore: asyncio.Semaphore, operation: Awaitable[T]
-) -> T:
-    acquired = False
-    try:
-        async with semaphore:
-            acquired = True
-            return await operation
-    finally:
-        if not acquired and inspect.iscoroutine(operation):
-            operation.close()
-
-
-async def _collect_sections(
-    sections: dict[str, Awaitable[object]],
-    *,
-    abort_signal: AbortSignal | None,
-) -> tuple[dict[str, object], dict[str, str]]:
-    throw_if_aborted(abort_signal)
-    names = tuple(sections)
-    outcomes = await asyncio.gather(*sections.values(), return_exceptions=True)
-    values: dict[str, object] = {}
-    errors: dict[str, str] = {}
-    for name, outcome in zip(names, outcomes, strict=True):
-        if isinstance(outcome, asyncio.CancelledError):
-            raise outcome
-        if isinstance(outcome, BaseException):
-            throw_if_aborted(abort_signal)
-            errors[name] = (str(outcome).strip() or type(outcome).__name__)[:500]
-        else:
-            values[name] = outcome
-    return values, errors
 
 
 def _data(result: object) -> dict[str, object]:
@@ -146,16 +109,16 @@ class MarketSnapshotAggregator:
             )
             return _bound_market_reports(_data(response))
 
-        sections, errors = await _collect_sections(
+        sections, errors = await collect_sections(
             {
-                "index_quotes": _with_concurrency(
+                "index_quotes": with_concurrency(
                     semaphore,
                     execute(
                         IndexQuoteRequest(tuple(symbol for symbol, _ in MAJOR_INDICES))
                     ),
                 ),
                 **{
-                    symbol: _with_concurrency(
+                    symbol: with_concurrency(
                         semaphore,
                         execute(
                             IndexKlineRequest(
@@ -167,7 +130,7 @@ class MarketSnapshotAggregator:
                     )
                     for symbol, _ in MAJOR_INDICES
                 },
-                "strategy_reports": _with_concurrency(semaphore, load_reports()),
+                "strategy_reports": with_concurrency(semaphore, load_reports()),
             },
             abort_signal=abort_signal,
         )
@@ -208,7 +171,7 @@ class MarketSnapshotAggregator:
             "failed": failed,
             "errors": errors,
         }
-        return cast(dict[str, object], json_safe(result))
+        return result
 
 
 __all__ = [

@@ -2,21 +2,11 @@
 
 from __future__ import annotations
 
-from enum import StrEnum
+from backend.llm.errors import LLMErrorCode, is_retryable
 
-
-class AgentErrorCode(StrEnum):
-    AUTHENTICATION = "authentication"
-    RATE_LIMIT = "rate_limit"
-    TIMEOUT = "timeout"
-    NETWORK = "network"
-    INVALID_RESPONSE = "invalid_response"
-    CONTEXT_OVERFLOW = "context_overflow"
-    PROVIDER_4XX = "provider_4xx"
-    PROVIDER_5XX = "provider_5xx"
-    EMPTY_RESPONSE = "empty_response"
-    CONFIGURATION = "configuration"
-    UNKNOWN = "unknown"
+# The agent layer classifies model failures with exactly the LLM vocabulary.
+AgentErrorCode = LLMErrorCode
+is_retryable_agent_error = is_retryable
 
 
 class AgentError(Exception):
@@ -27,7 +17,7 @@ class AgentConfigurationError(AgentError):
     def __init__(self, message: str, *, status_code: int | None = None) -> None:
         super().__init__(message)
         self.status_code = status_code
-        self.error_code = AgentErrorCode.CONFIGURATION
+        self.error_code = LLMErrorCode.CONFIGURATION
 
 
 class AgentIntegrationError(AgentError):
@@ -36,25 +26,11 @@ class AgentIntegrationError(AgentError):
         message: str,
         *,
         status_code: int | None = None,
-        error_code: AgentErrorCode = AgentErrorCode.UNKNOWN,
+        error_code: LLMErrorCode = LLMErrorCode.UNKNOWN,
     ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.error_code = error_code
-
-
-def is_retryable_agent_error(
-    code: AgentErrorCode,
-    status_code: int | None = None,
-) -> bool:
-    if code is AgentErrorCode.CONTEXT_OVERFLOW:
-        return False
-    return code in {
-        AgentErrorCode.RATE_LIMIT,
-        AgentErrorCode.TIMEOUT,
-        AgentErrorCode.NETWORK,
-        AgentErrorCode.PROVIDER_5XX,
-    } or status_code in {408, 409, 425, 429}
 
 
 __all__ = [

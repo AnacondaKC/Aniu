@@ -1,7 +1,5 @@
 import type { components } from "@/generated/api-schema";
 import type {
-  RunDetail,
-  RunTrace,
   MemoryItem,
   MemoryOverview,
   MemoryDream,
@@ -13,7 +11,6 @@ import type {
   UpdateSchedulePayload,
   UpdateSettingsPayload,
   StockApiLogToolSource,
-  StockApiProvider,
 } from "@/lib/api-types";
 import {
   clearAuthSession,
@@ -28,103 +25,6 @@ export { buildApiUrl } from "@/lib/openapi-client";
 type Schemas = components["schemas"];
 export type AuthSessionResponse = Schemas["SessionResponse"];
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isString(value: unknown): value is string {
-  return typeof value === "string";
-}
-
-function isNullableString(value: unknown): value is string | null | undefined {
-  return value === undefined || value === null || isString(value);
-}
-
-function isTraceToolSource(value: unknown): value is "aggregate" | "mx" | "public" | "internal" {
-  return value === "aggregate" || value === "mx" || value === "public" || value === "internal";
-}
-
-function isStockApiProvider(value: unknown): value is StockApiProvider {
-  return value === "mx" || value === "eastmoney" || value === "tencent" || value === "sina";
-}
-
-function isTraceStockApiCall(value: unknown) {
-  return (
-    isRecord(value) &&
-    isString(value.call_id) &&
-    isStockApiProvider(value.provider) &&
-    isString(value.interface_name) &&
-    isString(value.interface_identifier) &&
-    isString(value.operation_id) &&
-    (value.response_characters === null || typeof value.response_characters === "number") &&
-    isString(value.status) &&
-    typeof value.duration_ms === "number" &&
-    isNullableString(value.error_message)
-  );
-}
-
-function isTraceToolCall(value: unknown) {
-  return (
-    value === null ||
-    (isRecord(value) &&
-      isString(value.call_id) &&
-      isString(value.intent_line) &&
-      isTraceToolSource(value.source) &&
-      isString(value.tool_name) &&
-      isString(value.display_name) &&
-      (value.query_parameters === null || isString(value.query_parameters)) &&
-      (value.model_content_characters === undefined ||
-        value.model_content_characters === null ||
-        typeof value.model_content_characters === "number") &&
-      (value.stock_api_calls === undefined ||
-        value.stock_api_calls === null ||
-        (Array.isArray(value.stock_api_calls) && value.stock_api_calls.every(isTraceStockApiCall))))
-  );
-}
-
-function isTraceStep(value: unknown) {
-  return (
-    isRecord(value) &&
-    isString(value.step_id) &&
-    isString(value.type) &&
-    isString(value.title) &&
-    isString(value.status) &&
-    isNullableString(value.summary) &&
-    isNullableString(value.content) &&
-    isTraceToolCall(value.tool_call) &&
-    isNullableString(value.started_at) &&
-    isNullableString(value.ended_at)
-  );
-}
-
-function isRunTrace(value: unknown): value is RunTrace {
-  return (
-    isRecord(value) &&
-    typeof value.schema_version === "number" &&
-    typeof value.event_seq === "number" &&
-    isNullableString(value.current_stage_id) &&
-    Array.isArray(value.stages) &&
-    value.stages.every(
-      (stage) =>
-        isRecord(stage) &&
-        isString(stage.stage_id) &&
-        isString(stage.key) &&
-        isNullableString(stage.started_at) &&
-        isNullableString(stage.ended_at) &&
-        Array.isArray(stage.steps) &&
-        stage.steps.every(isTraceStep),
-    )
-  );
-}
-
-function requireRunDetail(payload: Schemas["RunDetailResponse"]): RunDetail {
-  const { trace } = payload;
-  if (!isRunTrace(trace)) {
-    throw new Error("运行详情接口返回格式异常：trace 无效");
-  }
-  return { ...payload, trace };
-}
-
 function applySession(payload: AuthSessionResponse): AuthSessionState {
   // Preserve an already-known CSRF token when a session probe omits it, so a
   // partial response cannot silently disable authenticated writes.
@@ -132,7 +32,6 @@ function applySession(payload: AuthSessionResponse): AuthSessionState {
   const next: AuthSessionState = {
     authenticated: payload.authenticated,
     identityInitialized: payload.identity_initialized,
-    username: payload.username ?? null,
     csrfToken: payload.csrf_token ?? (payload.authenticated ? current.csrfToken : null),
   };
   setAuthSession(next);
@@ -165,15 +64,9 @@ export async function logout() {
   setAuthSession({ identityInitialized: true });
 }
 
-export async function listRuns(limit = 50, offset = 0, startedDate?: string) {
+export async function listRuns(limit: number, offset: number) {
   const result = await openapiClient.GET("/api/aniu/runs", {
-    params: {
-      query: {
-        limit,
-        offset,
-        ...(startedDate === undefined ? {} : { started_date: startedDate }),
-      },
-    },
+    params: { query: { limit, offset } },
   });
   return getResponseData(result);
 }
@@ -182,7 +75,7 @@ export async function getRunDetail(runId: number) {
   const result = await openapiClient.GET("/api/aniu/runs/{run_id}", {
     params: { path: { run_id: runId } },
   });
-  return requireRunDetail(getResponseData(result));
+  return getResponseData(result);
 }
 
 export async function deleteRun(runId: number) {
@@ -194,10 +87,10 @@ export async function deleteRun(runId: number) {
 
 export async function startRun() {
   const result = await openapiClient.POST("/api/aniu/runs/start");
-  return requireRunDetail(getResponseData(result));
+  return getResponseData(result);
 }
 
-export async function abortRun(runId: number, reason = "user_requested") {
+export async function abortRun(runId: number, reason: string) {
   const result = await openapiClient.POST("/api/aniu/runs/{run_id}/abort", {
     params: { path: { run_id: runId } },
     body: { reason },

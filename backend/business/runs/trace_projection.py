@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-from copy import deepcopy
-
 
 def bound_trace_payload(payload: dict[str, object]) -> dict[str, object]:
-    """Return a detached trace without unused raw tool-result payloads."""
+    """Strip unused raw tool-result payloads from ``payload`` in place."""
 
-    projected = deepcopy(payload)
+    projected = payload
     stages = projected.get("stages")
     if not isinstance(stages, list):
         return projected

@@ -10,7 +10,6 @@ from backend.business.runs import (
     StageDegraded,
     StageEntered,
     StageFailed,
-    TextDelta,
     ToolCallFinished,
     ToolCallStarted,
     reduce_trace,
@@ -18,20 +17,12 @@ from backend.business.runs import (
 
 
 def test_typed_event_has_traceable_envelope() -> None:
-    event = StageEntered(
-        run_id=7,
-        stage_name="Run",
-        event_seq=3,
-        correlation_id="request-1",
-        causation_id="command-1",
-        producer="run-worker",
-    )
+    event = StageEntered(run_id=7, stage_name="Run")
 
     projection = reduce_trace(RunTrace(), event)
 
-    assert event.event_id
     assert event.occurred_at.tzinfo is not None
-    assert projection.event_seq == 3
+    assert projection.event_seq == 1
     assert projection.schema_version == 3
     with pytest.raises(ValueError, match="cannot re-enter stage"):
         reduce_trace(projection, event)
@@ -40,11 +31,9 @@ def test_typed_event_has_traceable_envelope() -> None:
 
 
 def test_run_lifecycle_and_tool_call() -> None:
-    original = RunTrace()
-    trace = reduce_trace(original, StageEntered(run_id=1, stage_name="Run"))
+    trace = reduce_trace(RunTrace(), StageEntered(run_id=1, stage_name="Run"))
     assert trace.current_stage_id == "run:na"
     assert trace.stages[0].status == "running"
-    assert original.stages == []
 
     trace = reduce_trace(
         trace,
@@ -110,23 +99,6 @@ def test_reentering_running_stage_is_rejected() -> None:
     trace = reduce_trace(RunTrace(), StageEntered(run_id=1, stage_name="Run"))
     with pytest.raises(ValueError, match="cannot re-enter stage"):
         reduce_trace(trace, StageEntered(run_id=1, stage_name="Run"))
-
-
-def test_text_delta_accumulates() -> None:
-    trace = reduce_trace(RunTrace(), StageEntered(run_id=1, stage_name="Run"))
-    for delta in ("hello", " world"):
-        trace = reduce_trace(
-            trace,
-            TextDelta(
-                run_id=1,
-                stage_name="Run",
-                step_id="result",
-                delta=delta,
-            ),
-        )
-
-    step = next(item for item in trace.stages[0].steps if item.step_id == "result")
-    assert step.content == "hello world"
 
 
 def test_fail_run_stage_closes_running_tools() -> None:

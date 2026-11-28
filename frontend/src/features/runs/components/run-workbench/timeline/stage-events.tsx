@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import {
   BookOpenCheckIcon,
   BrainIcon,
@@ -16,6 +16,7 @@ import {
   type ProcessTimelineEvent,
   type ProcessToolCall,
 } from "@/features/runs/components/run-workbench/process-model";
+import { toolSourceLabel } from "@/lib/stock-api-format";
 import { cn } from "@/lib/utils";
 import type { TraceStage } from "@/lib/api-types";
 
@@ -26,7 +27,6 @@ const processRailLabelClass =
   "inline-flex h-[18px] shrink-0 items-center gap-1 text-[10px] font-medium leading-[18px] text-foreground";
 const processRailExpandedContentClass =
   "min-w-0 max-w-[80ch] flex-1 self-start whitespace-pre-wrap break-words border-s border-border/30 ps-2.5 text-[10px] font-normal leading-[17px] text-muted-foreground";
-const MARKET_SESSION_GATE_STEP_ID = "market_session_closed";
 function ThinkingLabel({ className }: { className?: string }) {
   return (
     <span className={cn(processRailLabelClass, className)}>
@@ -58,15 +58,6 @@ function ToolCallLabel({ className }: { className?: string }) {
   );
 }
 
-function SystemToolLabel({ className }: { className?: string }) {
-  return (
-    <span className={cn(processRailLabelClass, className)}>
-      <WrenchIcon className="size-2.5 shrink-0" aria-hidden />
-      系统工具
-    </span>
-  );
-}
-
 function SystemToolBadge({ label }: { label: string }) {
   return (
     <span className="inline-flex h-4 shrink-0 items-center rounded-sm border border-yellow-500/25 bg-yellow-500/[0.08] px-1.5 text-[9px] leading-none font-medium text-yellow-700">
@@ -84,19 +75,12 @@ function ContextCompactionLabel({ className }: { className?: string }) {
   );
 }
 
-const TOOL_SOURCE_LABELS: Record<ProcessToolCall["source"], string> = {
-  aggregate: "聚合研判",
-  mx: "妙想接口",
-  public: "公开数据",
-  internal: "系统",
-};
-
 const toolMetadataValueClass = "max-w-[11rem] min-w-0 shrink truncate font-medium text-foreground";
 const toolRequestParameterClass = "max-w-[15rem] min-w-0 shrink truncate text-muted-foreground";
 const toolMetricClass = "shrink-0 whitespace-nowrap tabular-nums text-muted-foreground";
 
 function ToolSourceBadge({ source }: { source: ProcessToolCall["source"] }) {
-  const sourceLabel = TOOL_SOURCE_LABELS[source];
+  const sourceLabel = toolSourceLabel(source);
   const sourceClass =
     source === "aggregate"
       ? "border-emerald-500/25 bg-emerald-500/[0.08] text-emerald-700 "
@@ -212,20 +196,6 @@ function AgentToolRow({ call }: { call: ProcessToolCall }) {
   );
 }
 
-function MarketSessionGateRow({ summary }: { summary: string | null }) {
-  const content = summary || "非交易时段，交易和撤单写操作已被阻止；仍可继续分析。";
-
-  return (
-    <div className="flex min-w-0 flex-nowrap items-center gap-x-1.5 overflow-hidden py-0.5 text-[10px] leading-[17px]">
-      <SystemToolLabel />
-      <SystemToolBadge label="交易门禁" />
-      <span className={processRailContentClass} title={content}>
-        {content}
-      </span>
-    </div>
-  );
-}
-
 function MemoryToolRow({ call }: { call: ProcessToolCall }) {
   const result = agentToolResult(call);
   const isFailure = call.status === "failed";
@@ -326,7 +296,13 @@ function formatThinkingBody(text: string) {
     .trim();
 }
 
-function ThinkingRow({ text, running = false }: { text: string; running?: boolean }) {
+const ThinkingRow = memo(function ThinkingRow({
+  text,
+  running = false,
+}: {
+  text: string;
+  running?: boolean;
+}) {
   const [open, setOpen] = useState(false);
   const body = formatThinkingBody(text);
   if (!body && !running) return null;
@@ -364,14 +340,9 @@ function ThinkingRow({ text, running = false }: { text: string; running?: boolea
       )}
     </button>
   );
-}
+});
 
 function ExtraRow({ event }: { event: Extract<ProcessTimelineEvent, { kind: "extra" }> }) {
-  const isMarketSessionGate = event.step.step_id === MARKET_SESSION_GATE_STEP_ID;
-  if (isMarketSessionGate) {
-    return <MarketSessionGateRow summary={event.step.summary} />;
-  }
-
   const isContextCompaction = event.step.step_id.startsWith("context_compaction:");
   const detail = [event.step.title || event.step.type, event.step.summary]
     .filter(Boolean)
@@ -458,12 +429,12 @@ function ProcessRail({ model }: { model: ProcessRailModel }) {
  */
 export function StageEvents({
   stage,
-  liveStepDeltaByStepId = {},
-  isLive = stage.status === "running",
+  liveStepDeltaByStepId,
+  isLive,
 }: {
   stage: TraceStage;
-  liveStepDeltaByStepId?: Record<string, string>;
-  isLive?: boolean;
+  liveStepDeltaByStepId: Record<string, string>;
+  isLive: boolean;
 }) {
   const model = useMemo(
     () => buildProcessRailModel(stage, liveStepDeltaByStepId, isLive),

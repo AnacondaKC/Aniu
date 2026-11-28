@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from datetime import date
 from typing import Literal, cast
 
 from backend.infra.integrations.tool_policy import SideEffectLevel
@@ -35,7 +34,6 @@ _KLINE_PERIODS: tuple[KlinePeriod, ...] = (
     "month",
 )
 _KLINE_ADJUSTMENTS: tuple[KlineAdjust, ...] = ("none", "qfq", "hfq")
-_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _SH_INDEX = re.compile(r"^000\d{3}\.SH$")
 _SZ_INDEX = re.compile(r"^399\d{3}\.SZ$")
 _BARE_SZ_INDEX = re.compile(r"^399\d{3}$")
@@ -108,43 +106,6 @@ def resolve_kline_instrument(value: object) -> ResolvedKlineInstrument:
             "K 线标的无法识别；请使用沪深 A 股代码，或明确的指数代码/名称。"
         ) from exc
     return ResolvedKlineInstrument(instrument_type="stock", symbol=symbol)
-
-
-def _validated_options(
-    period: object,
-    adjust: object,
-    start_date: object,
-    end_date: object,
-    limit: object,
-) -> tuple[KlinePeriod, KlineAdjust, str | None, str | None, int]:
-    if period not in _KLINE_PERIODS:
-        raise InvalidStockRequest("period 参数无效。")
-    if adjust not in _KLINE_ADJUSTMENTS:
-        raise InvalidStockRequest("adjust 参数无效。")
-    normalized_dates: list[str | None] = []
-    for value, name in ((start_date, "start_date"), (end_date, "end_date")):
-        if value is None:
-            normalized_dates.append(None)
-            continue
-        if not isinstance(value, str) or _DATE.fullmatch(value) is None:
-            raise InvalidStockRequest(f"{name} 必须是 YYYY-MM-DD 格式。")
-        try:
-            date.fromisoformat(value)
-        except ValueError as exc:
-            raise InvalidStockRequest(f"{name} 不是有效日期。") from exc
-        normalized_dates.append(value)
-    normalized_start, normalized_end = normalized_dates
-    if normalized_start and normalized_end and normalized_start > normalized_end:
-        raise InvalidStockRequest("start_date 不能晚于 end_date。")
-    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 300:
-        raise InvalidStockRequest("limit 必须是 1 到 300 之间的整数。")
-    return (
-        period,
-        adjust,
-        normalized_start,
-        normalized_end,
-        limit,
-    )
 
 
 @dataclass(slots=True)
@@ -256,51 +217,38 @@ class QueryKlineTool:
         abort_signal: AbortSignal | None,
     ) -> object:
         resolved = resolve_kline_instrument(instrument)
-        normalized = _validated_options(period, adjust, start_date, end_date, limit)
-        normalized_period, normalized_adjust, normalized_start, normalized_end, size = (
-            normalized
-        )
+        request: KlineRequest | IndexKlineRequest
         if resolved.instrument_type == "stock":
-            stock_request = KlineRequest(
+            request = KlineRequest(
                 symbol=resolved.symbol,
-                period=normalized_period,
-                adjust=normalized_adjust,
-                start_date=normalized_start,
-                end_date=normalized_end,
-                limit=size,
+                period=cast(KlinePeriod, period),
+                adjust=cast(KlineAdjust, adjust),
+                start_date=start_date,
+                end_date=end_date,
+                limit=limit,
             )
-            result = await self.public_service.execute(stock_request, abort_signal)
-            meta = result.get("meta")
-            annotated = {
-                **result,
-                "meta": {
-                    **(meta if isinstance(meta, dict) else {}),
-                    "instrument_type": "stock",
-                    "resolved_instrument": resolved.symbol,
-                    "data_source": "public",
-                },
-            }
-            return bound_agent_result(annotated, stock_request)
-
-        index_request = IndexKlineRequest(
-            symbol=resolved.symbol,
-            period=normalized_period,
-            start_date=normalized_start,
-            end_date=normalized_end,
-            limit=size,
-        )
-        result = await self.public_service.execute(index_request, abort_signal)
+        else:
+            if adjust not in _KLINE_ADJUSTMENTS:
+                raise InvalidStockRequest("adjust 参数无效。")
+            request = IndexKlineRequest(
+                symbol=resolved.symbol,
+                period=cast(KlinePeriod, period),
+                start_date=start_date,
+                end_date=end_date,
+                limit=limit,
+            )
+        result = await self.public_service.execute(request, abort_signal)
         meta = result.get("meta")
         annotated = {
             **result,
             "meta": {
                 **(meta if isinstance(meta, dict) else {}),
-                "instrument_type": "index",
+                "instrument_type": resolved.instrument_type,
                 "resolved_instrument": resolved.symbol,
                 "data_source": "public",
             },
         }
-        return bound_agent_result(annotated, index_request)
+        return bound_agent_result(annotated, request)
 
 
 __all__ = [

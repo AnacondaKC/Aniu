@@ -17,6 +17,7 @@ from backend.business.auth.ports import (
 )
 from backend.business.auth.token_policy import normalize_token
 from backend.business.shared import DomainError
+from backend.business.shared.ports import CommitterPort
 
 SESSION_COOKIE = "aniu_session"
 SESSION_TTL = timedelta(days=7)
@@ -107,7 +108,7 @@ class AuthAppService:
         password_verifier: PasswordVerifier,
         login_throttle: AuthLoginThrottle,
         configured_token: str | None = None,
-        committer: object | None = None,
+        committer: CommitterPort | None = None,
     ) -> None:
         self._identity = identity_repo
         self._sessions = session_repo
@@ -267,6 +268,4 @@ class AuthAppService:
     async def _commit(self) -> None:
         if self._committer is None:
             return
-        commit = getattr(self._committer, "commit", None)
-        if callable(commit):
-            await commit()
+        await self._committer.commit()

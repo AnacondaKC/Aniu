@@ -4,7 +4,6 @@ import type { AuthSessionState } from "@/lib/auth-session";
 
 export type AuthContextValue = AuthSessionState & {
   loading: boolean;
-  refresh: () => Promise<void>;
   login: (token: string) => Promise<void>;
   logout: () => Promise<void>;
 };

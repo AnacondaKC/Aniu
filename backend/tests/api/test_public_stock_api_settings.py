@@ -5,8 +5,9 @@ from __future__ import annotations
 import pytest
 from httpx import AsyncClient
 
+from backend.business.stock_api_logs.models import StockApiToolCall
 from backend.infra.db.models import StockApiCallLogModel
-from backend.infra.repositories import StockApiCallLogRecord, StockApiCallLogRepository
+from backend.infra.repositories import StockApiCallLogRepository
 
 
 @pytest.mark.asyncio
@@ -17,7 +18,7 @@ async def test_stock_api_settings_expose_catalog_and_tool_invocation_logs(
     async with session_factory() as session:
         repository = StockApiCallLogRepository(session)
         await repository.append(
-            StockApiCallLogRecord(
+            StockApiToolCall(
                 tool_source="mx",
                 tool_id="data",
                 parameters={"query": "贵州茅台"},
@@ -27,7 +28,7 @@ async def test_stock_api_settings_expose_catalog_and_tool_invocation_logs(
             )
         )
         await repository.append(
-            StockApiCallLogRecord(
+            StockApiToolCall(
                 tool_source="public",
                 tool_id="stock_quote",
                 parameters={"symbols": ["600519.SH"]},
@@ -37,7 +38,7 @@ async def test_stock_api_settings_expose_catalog_and_tool_invocation_logs(
             )
         )
         await repository.append(
-            StockApiCallLogRecord(
+            StockApiToolCall(
                 tool_source="aggregate",
                 tool_id="market_snapshot",
                 parameters={},

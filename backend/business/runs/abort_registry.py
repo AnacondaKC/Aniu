@@ -11,20 +11,16 @@ class ActiveRunAbortRegistry:
     def __init__(self) -> None:
         self._signal: RunAbortSignal | None = None
 
-    @property
-    def active_signal(self) -> RunAbortSignal | None:
-        return self._signal
-
     def activate(self, run_id: int) -> RunAbortSignal:
         signal = RunAbortSignal(run_id)
         self._signal = signal
         return signal
 
-    def abort(self, run_id: int, reason: str) -> bool:
+    def abort(self, run_id: int) -> bool:
         signal = self._signal
         if signal is None or signal.run_id != run_id:
             return False
-        signal.abort(reason)
+        signal.abort()
         return True
 
     def clear(self, signal: RunAbortSignal) -> None:

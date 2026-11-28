@@ -1,6 +1,6 @@
 """Generic Agent tool exports."""
 
 from backend.agent.tools.definitions import list_tool_definitions
-from backend.agent.tools.registry import RegisteredTool, ToolRegistry
+from backend.agent.tools.registry import ToolRegistry
 
-__all__ = ["RegisteredTool", "ToolRegistry", "list_tool_definitions"]
+__all__ = ["ToolRegistry", "list_tool_definitions"]

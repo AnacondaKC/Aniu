@@ -15,6 +15,7 @@ import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { QueryErrorState, QueryLoadingState } from "@/components/query-state";
+import { StaleDataNotice } from "@/components/stale-data-notice";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import {
@@ -26,7 +27,8 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { accountKeys } from "@/features/dashboard/query-keys";
+import { accountKeys, marketKeys } from "@/features/dashboard/query-keys";
+import { settingsKeys } from "@/features/settings/query-keys";
 import { useRefreshAnimation } from "@/hooks/use-refresh-animation";
 import {
   getAccountDashboard,
@@ -151,17 +153,19 @@ const MARKET_SESSION_ENDS = [11 * 60 + 30, 15 * 60] as const;
 
 type ShanghaiClock = { year: number; month: number; day: number; weekday: number; minutes: number };
 
+const SHANGHAI_CLOCK_FORMATTER = new Intl.DateTimeFormat("en-US", {
+  timeZone: SHANGHAI_TIME_ZONE,
+  year: "numeric",
+  month: "numeric",
+  day: "numeric",
+  weekday: "short",
+  hour: "numeric",
+  minute: "numeric",
+  hourCycle: "h23",
+});
+
 function getShanghaiClock(now: Date): ShanghaiClock {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: SHANGHAI_TIME_ZONE,
-    year: "numeric",
-    month: "numeric",
-    day: "numeric",
-    weekday: "short",
-    hour: "numeric",
-    minute: "numeric",
-    hourCycle: "h23",
-  }).formatToParts(now);
+  const parts = SHANGHAI_CLOCK_FORMATTER.formatToParts(now);
   const value = (type: Intl.DateTimeFormatPartTypes) =>
     Number(parts.find((part) => part.type === type)?.value);
   const weekday = parts.find((part) => part.type === "weekday")?.value;
@@ -206,7 +210,7 @@ export function getMarketRefreshInterval(now = new Date()) {
 
 export function DashboardPage() {
   const queryClient = useQueryClient();
-  const settingsQuery = useQuery({ queryKey: ["settings"], queryFn: getSettings });
+  const settingsQuery = useQuery({ queryKey: settingsKeys.all, queryFn: getSettings });
   const mxApiKeyConfigured = settingsQuery.data?.mx.api_key_configured === true;
   const dashboardQuery = useQuery({
     queryKey: accountKeys.dashboard(),
@@ -214,13 +218,13 @@ export function DashboardPage() {
     enabled: mxApiKeyConfigured,
   });
   const marketIndicesQuery = useQuery({
-    queryKey: ["market", "indices"],
+    queryKey: marketKeys.indices,
     queryFn: getMarketIndices,
     refetchInterval: () => getMarketRefreshInterval(),
     refetchIntervalInBackground: true,
   });
   const marketDetailsQuery = useQuery({
-    queryKey: ["market", "details"],
+    queryKey: marketKeys.details,
     queryFn: getMarketDetails,
     refetchInterval: () => {
       const interval = getMarketRefreshInterval();
@@ -252,7 +256,7 @@ export function DashboardPage() {
       accountRefreshInFlight.current = true;
       try {
         const result = await refreshAccountMutation();
-        await queryClient.invalidateQueries({ queryKey: ["account"] });
+        await queryClient.invalidateQueries({ queryKey: accountKeys.all });
         if (notify) {
           if (result.status === "stale") toast.warning(result.message);
           else toast.success(result.message);
@@ -413,7 +417,7 @@ function AccountOverview({
   query,
 }: {
   data: DashboardData;
-  query: { isError: boolean; error: unknown; refetch: () => Promise<unknown> };
+  query: { isError: boolean; error: unknown };
 }) {
   const topPositions = useMemo(
     () => [...data.positions].sort((left, right) => right.market_value - left.market_value),
@@ -508,14 +512,7 @@ function AccountOverview({
         ))}
       </div>
 
-      {query.isError ? (
-        <div
-          role="alert"
-          className="rounded-md border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-800"
-        >
-          正在显示上次成功加载的数据；后台刷新失败：{getErrorMessage(query.error)}
-        </div>
-      ) : null}
+      {query.isError ? <StaleDataNotice resource="数据" error={query.error} /> : null}
 
       <div className="grid min-h-0 min-w-0 flex-1 gap-4 xl:grid-cols-2">
         <PositionTable positions={topPositions} />

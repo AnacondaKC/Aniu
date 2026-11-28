@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 
-
-def utc_now() -> datetime:
-    return datetime.now(tz=UTC)
+from backend.business.shared import utc_now
 
 
 def _normalize_mapping(value: object | None) -> dict[str, Any] | None:

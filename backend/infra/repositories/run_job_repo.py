@@ -10,12 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.business.runs.job import ACTIVE_JOB_STATUSES, RunJob, RunJobStatus
 from backend.infra.db.models import RunJobModel, utc_now_iso
-
-
-def _deserialize_datetime(value: str | None) -> datetime | None:
-    if value is None:
-        return None
-    return datetime.fromisoformat(value)
+from backend.infra.repositories.datetime_codec import parse_datetime
 
 
 class RunJobRepository:
@@ -322,19 +317,13 @@ class RunJobRepository:
             attempt=model.attempt,
             worker_id=model.worker_id,
             claim_token=model.claim_token,
-            lease_expires_at=_deserialize_datetime(model.lease_expires_at),
-            heartbeat_at=_deserialize_datetime(model.heartbeat_at),
-            available_at=(
-                _deserialize_datetime(model.available_at) or datetime.now(tz=UTC)
-            ),
+            lease_expires_at=parse_datetime(model.lease_expires_at),
+            heartbeat_at=parse_datetime(model.heartbeat_at),
+            available_at=(parse_datetime(model.available_at) or datetime.now(tz=UTC)),
             last_error_code=model.last_error_code,
             last_error_message_preview=model.last_error_message_preview,
             cancel_reason=model.cancel_reason,
             active_guard=model.active_guard,
-            created_at=(
-                _deserialize_datetime(model.created_at) or datetime.now(tz=UTC)
-            ),
-            updated_at=(
-                _deserialize_datetime(model.updated_at) or datetime.now(tz=UTC)
-            ),
+            created_at=(parse_datetime(model.created_at) or datetime.now(tz=UTC)),
+            updated_at=(parse_datetime(model.updated_at) or datetime.now(tz=UTC)),
         )

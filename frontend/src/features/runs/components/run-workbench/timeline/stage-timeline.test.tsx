@@ -1,5 +1,5 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { RunDetail, TraceStage } from "@/lib/api-types";
 
@@ -50,10 +50,13 @@ function makeRun(overrides: Partial<RunDetail> = {}): RunDetail {
   };
 }
 
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 function renderTimeline(run: RunDetail) {
-  return render(
-    <StageTimeline run={run} now={new Date("2026-07-25T10:00:30Z")} liveStepDeltaByStepId={{}} />,
-  );
+  vi.setSystemTime(new Date("2026-07-25T10:00:30Z"));
+  return render(<StageTimeline run={run} liveStepDeltaByStepId={{}} />);
 }
 
 describe("StageTimeline", () => {
@@ -262,14 +265,8 @@ describe("StageTimeline", () => {
       },
     });
 
-    const { container } = render(
-      <StageTimeline
-        run={run}
-        now={new Date("2026-07-25T10:00:30Z")}
-        liveStepDeltaByStepId={{}}
-        isStopping
-      />,
-    );
+    vi.setSystemTime(new Date("2026-07-25T10:00:30Z"));
+    const { container } = render(<StageTimeline run={run} liveStepDeltaByStepId={{}} isStopping />);
     fireEvent.click(screen.getByRole("button", { name: "展开阶段" }));
 
     expect(screen.getAllByText("停止中").length).toBeGreaterThan(0);

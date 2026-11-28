@@ -17,7 +17,7 @@ from backend.business.shared import RunNotFoundError
 from backend.business.shared.enums import RunState
 
 TraceStepDeltaPublisher = Callable[..., Awaitable[None]]
-_RESULT_DATA_DROP_KEYS = frozenset({"tool_activity", "run_content", "content"})
+_RESULT_DATA_DROP_KEYS = frozenset({"run_content", "content"})
 
 
 def _coerce_dict_arg(payload: dict[str, Any], key: str) -> dict[str, Any] | None:
@@ -139,14 +139,6 @@ class RunExecutionCallbacks:
             )
             await recorder.complete_stage(state_name, "HTML 总结已生成")
 
-    async def on_state_skipped(
-        self,
-        run_id: int,
-        state_name: str,
-        summary: str,
-    ) -> None:
-        await self._require_trace_recorder(run_id).skip_stage(state_name, summary)
-
     async def on_state_degraded(
         self,
         run_id: int,
@@ -199,11 +191,6 @@ class RunExecutionCallbacks:
                         definitions if isinstance(definitions, list) else None
                     ),
                 )
-                return
-            if event_type in {
-                RunEventType.TOOL_LOOP_STOPPED,
-                RunEventType.TOOL_LOOP_FAILED,
-            }:
                 return
             if event_type is RunEventType.TOOL_CALL_REQUESTED:
                 await recorder.start_tool_call_step(
@@ -297,9 +284,7 @@ class RunExecutionCallbacks:
         if segment_ref is None:
             return
         stage_id, step_id = segment_ref
-        await self._emit_step_delta(
-            run_id, stage_id, step_id, delta, channel=channel
-        )
+        await self._emit_step_delta(run_id, stage_id, step_id, delta, channel=channel)
         await recorder.publish_stream_if_due()
 
     async def on_stage_prompt_prepared(
@@ -315,9 +300,7 @@ class RunExecutionCallbacks:
             title=str(payload.get("title") or "运行提示词"),
             summary=str(payload.get("summary") or "提示词已发送给大模型"),
             prompt=(
-                None
-                if payload.get("prompt") is None
-                else str(payload.get("prompt"))
+                None if payload.get("prompt") is None else str(payload.get("prompt"))
             ),
             data=data,
         )

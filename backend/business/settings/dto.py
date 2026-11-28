@@ -226,7 +226,7 @@ def _public_stock_settings() -> StockApiPublicSettingsDTO:
     )
 
 
-def to_stock_api_settings_dto(settings: AppSettings) -> StockApiSettingsDTO:
+def to_stock_api_settings_dto() -> StockApiSettingsDTO:
     return StockApiSettingsDTO(
         mx=StockApiMxCatalogDTO(interfaces=_mx_interfaces()),
         public_stock=_public_stock_settings(),

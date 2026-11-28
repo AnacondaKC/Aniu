@@ -5,11 +5,12 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from datetime import UTC, date, datetime, timedelta
-from zoneinfo import ZoneInfo
+from datetime import date, datetime, timedelta
 
 from backend.business.dreams.models import DreamStatus, MemoryDream
 from backend.business.dreams.ports import DreamAgentPort, DreamRepositoryPort
+from backend.business.runs.pipeline_stages import MARKET_TIMEZONE
+from backend.business.shared import utc_now
 from backend.business.shared.ports import CommitterPort
 
 logger = logging.getLogger(__name__)
@@ -21,9 +22,6 @@ class ExecutionFencedError(RuntimeError):
     """Raised when a leased dream can no longer persist its state."""
 
 
-_MARKET_TIMEZONE = ZoneInfo("Asia/Shanghai")
-
-
 class DreamService:
     def __init__(
         self,
@@ -31,10 +29,12 @@ class DreamService:
         agent: DreamAgentPort | None = None,
         *,
         committer: CommitterPort | None = None,
+        now_provider: Callable[[], datetime] | None = None,
     ) -> None:
         self._repository = repository
         self._agent = agent
         self._committer = committer
+        self._now_provider = now_provider or utc_now
 
     async def create_or_get(
         self,
@@ -60,8 +60,8 @@ class DreamService:
                 return existing
             raise
 
-    async def prepare_manual_run(self, *, now: datetime | None = None) -> MemoryDream:
-        current = (now or datetime.now(tz=UTC)).astimezone(_MARKET_TIMEZONE)
+    async def prepare_manual_run(self) -> MemoryDream:
+        current = self._now_provider().astimezone(MARKET_TIMEZONE)
         target_date = current.date() - timedelta(days=1)
         dream = await self.create_or_get(target_date)
         if dream.status in {DreamStatus.COMPLETED, DreamStatus.FAILED}:

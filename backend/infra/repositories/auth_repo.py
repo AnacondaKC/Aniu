@@ -9,14 +9,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.business.auth import AuthSession, LocalIdentity
 from backend.infra.db.models import AuthSessionModel, LocalIdentityModel, utc_now_iso
+from backend.infra.repositories.datetime_codec import parse_datetime
 
 LOCAL_IDENTITY_ID = 1
-
-
-def _dt(value: str | None) -> datetime | None:
-    if value is None:
-        return None
-    return datetime.fromisoformat(value)
 
 
 class LocalIdentityRepository:
@@ -53,8 +48,8 @@ class LocalIdentityRepository:
         return LocalIdentity(
             username=model.username,
             password_hash=model.password_hash,
-            created_at=_dt(model.created_at) or datetime.now(tz=UTC),
-            updated_at=_dt(model.updated_at) or datetime.now(tz=UTC),
+            created_at=parse_datetime(model.created_at) or datetime.now(tz=UTC),
+            updated_at=parse_datetime(model.updated_at) or datetime.now(tz=UTC),
         )
 
 
@@ -111,8 +106,8 @@ class AuthSessionRepository:
             token_hash=model.token_hash,
             csrf_token_hash=model.csrf_token_hash,
             credential_fingerprint=model.credential_fingerprint,
-            expires_at=_dt(model.expires_at) or datetime.now(tz=UTC),
-            last_seen_at=_dt(model.last_seen_at) or datetime.now(tz=UTC),
-            revoked_at=_dt(model.revoked_at),
-            created_at=_dt(model.created_at) or datetime.now(tz=UTC),
+            expires_at=parse_datetime(model.expires_at) or datetime.now(tz=UTC),
+            last_seen_at=parse_datetime(model.last_seen_at) or datetime.now(tz=UTC),
+            revoked_at=parse_datetime(model.revoked_at),
+            created_at=parse_datetime(model.created_at) or datetime.now(tz=UTC),
         )

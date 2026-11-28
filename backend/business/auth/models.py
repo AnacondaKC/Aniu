@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime
 
-
-def utc_now() -> datetime:
-    return datetime.now(tz=UTC)
+from backend.business.shared.clock import utc_now
 
 
 @dataclass(slots=True)

@@ -65,10 +65,6 @@ def _query_items(base_url: str) -> tuple[tuple[str, str], ...]:
     return tuple(parse_qsl(parsed.query, keep_blank_values=True))
 
 
-def _sdk_endpoint(protocol: ModelProtocol, base_url: str) -> str:
-    return _sdk_base_url(protocol, base_url)
-
-
 def _resolved_auth_mode(
     protocol: ModelProtocol,
     base_url: str,
@@ -107,26 +103,6 @@ def _validate_api_key(api_key: str) -> str:
     return normalized
 
 
-def _coerce_text(value: Any) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, str):
-        return value.strip()
-    if isinstance(value, list):
-        parts: list[str] = []
-        for item in value:
-            if isinstance(item, dict):
-                text = item.get("text")
-                if isinstance(text, str) and text.strip():
-                    parts.append(text.strip())
-            elif isinstance(item, str) and item.strip():
-                parts.append(item.strip())
-        return "\n".join(parts).strip()
-    raise invalid_response(
-        f"llm text content has unsupported type: {type(value).__name__}"
-    )
-
-
 def _parse_tool_arguments(value: Any) -> ProviderJsonObject:
     if value is None:
         return {}
@@ -161,12 +137,10 @@ def _parse_tool_arguments(value: Any) -> ProviderJsonObject:
 __all__ = [
     "_absolute_url",
     "_auth_headers",
-    "_coerce_text",
     "_normalize_base_url",
     "_parse_tool_arguments",
     "_query_items",
     "_resolved_auth_mode",
     "_sdk_base_url",
-    "_sdk_endpoint",
     "_validate_api_key",
 ]

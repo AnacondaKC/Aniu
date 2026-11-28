@@ -148,8 +148,6 @@ def stock_api_source(source: StockApiCallSource) -> Iterator[None]:
 
 
 __all__ = [
-    "PUBLIC_STOCK_OPERATION_IDS",
-    "PUBLIC_STOCK_UNKNOWN_OPERATION_ID",
     "STOCK_API_PROVIDERS",
     "STOCK_API_SOURCE_OVERVIEW_REFRESH",
     "STOCK_API_SOURCE_RUN",

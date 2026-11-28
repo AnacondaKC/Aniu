@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from typing import cast
 
 from backend.agent.actors.tool_executor import (
@@ -20,9 +19,8 @@ from backend.agent.contracts import (
     MessageAppended,
     SessionMutation,
 )
-from backend.agent.errors import AgentErrorCode, AgentIntegrationError
+from backend.agent.errors import AgentIntegrationError
 from backend.agent.events import AgentEventType
-from backend.agent.kernel.abort import throw_if_aborted
 from backend.agent.kernel.context import AgentContext
 from backend.agent.kernel.context_budget import (
     ContextBudgetConfig,
@@ -42,28 +40,24 @@ from backend.llm import (
     ChatMessage,
     ChatResponse,
     LLMClientPort,
+    LLMErrorCode,
     LLMToolCall,
+    ProviderJsonObject,
     StopReason,
     ToolDefinition,
     assistant_input_from_message,
     estimate_provider_message_tokens,
     estimate_provider_request_tokens,
 )
+from backend.llm.abort import throw_if_aborted
 
 
 async def emit_tool_loop_event(
     context: AgentContext,
-    _label: str,
     event_type: AgentEventType,
     payload: dict[str, object],
 ) -> None:
     await emit_agent_event(context, event_type, payload)
-
-
-def list_available_turn_tools(registry: object | None) -> list[ToolDefinition]:
-    """Return exactly the definitions exposed by an initial tool-loop request."""
-
-    return list_tool_definitions(registry)
 
 
 def build_initial_turn_messages(
@@ -116,12 +110,27 @@ def _estimate_provider_message_context(
     )
 
 
+def _estimate_summary_input_context(
+    system_prompt: str,
+    user_prompt: str,
+    runtime: LlmRuntimeConfig | None,
+) -> int:
+    return _estimate_provider_request_context(
+        [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+        [],
+        runtime,
+    )
+
+
 def _require_complete_turn(response: ChatResponse, label: str) -> None:
     stop_reason = response.get("stop_reason")
     if stop_reason is StopReason.CONTEXT_OVERFLOW:
         raise AgentIntegrationError(
             f"{label} provider context window was exceeded",
-            error_code=AgentErrorCode.CONTEXT_OVERFLOW,
+            error_code=LLMErrorCode.CONTEXT_OVERFLOW,
         )
     if stop_reason is StopReason.LENGTH:
         raise AgentIntegrationError(
@@ -161,10 +170,6 @@ def _model_tool_message(
     return payload, content
 
 
-def _is_context_overflow_error(exc: AgentIntegrationError) -> bool:
-    return exc.error_code is AgentErrorCode.CONTEXT_OVERFLOW
-
-
 async def _compact_messages_for_next_turn(
     context: AgentContext,
     *,
@@ -175,7 +180,7 @@ async def _compact_messages_for_next_turn(
     llm_runtime: LlmRuntimeConfig | None,
     llm_client: LLMClientPort | None,
     force: bool = False,
-) -> tuple[list[ChatMessage], CompactionCheckpoint | None]:
+) -> tuple[list[ChatMessage], CompactionCheckpoint | None, int]:
     async def generate_summary(
         system_prompt: str, user_prompt: str, max_output_tokens: int
     ) -> str:
@@ -197,14 +202,7 @@ async def _compact_messages_for_next_turn(
         return _estimate_provider_message_context(selected, llm_runtime)
 
     def estimate_summary_input(system_prompt: str, user_prompt: str) -> int:
-        return _estimate_provider_request_context(
-            [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
-            [],
-            llm_runtime,
-        )
+        return _estimate_summary_input_context(system_prompt, user_prompt, llm_runtime)
 
     result = await compact_context_messages(
         messages,
@@ -228,7 +226,6 @@ async def _compact_messages_for_next_turn(
         )
         await emit_tool_loop_event(
             context,
-            label,
             AgentEventType.CONTEXT_COMPACTED,
             {
                 "label": context.label,
@@ -237,7 +234,9 @@ async def _compact_messages_for_next_turn(
                 "summarized_message_count": result.summarized_message_count,
             },
         )
-    return result.messages, checkpoint
+    # `compacted_tokens` is the provider-visible size of the returned messages,
+    # which is exactly what the turn request needs for its output cap.
+    return result.messages, checkpoint, result.compacted_tokens
 
 
 async def _generate_turn_with_context_recovery(
@@ -249,10 +248,15 @@ async def _generate_turn_with_context_recovery(
     config: ContextBudgetConfig,
     llm_runtime: LlmRuntimeConfig | None,
     llm_client: LLMClientPort | None,
+    estimated_input_tokens: int | None = None,
 ) -> tuple[list[ChatMessage], ChatResponse, CompactionCheckpoint | None]:
     """Run one turn and retry exactly once after forced history compaction."""
 
-    async def generate(current_messages: list[ChatMessage]) -> ChatResponse:
+    async def generate(
+        current_messages: list[ChatMessage],
+        *,
+        input_tokens: int | None,
+    ) -> ChatResponse:
         response = await generate_tool_loop_response(
             context,
             label=f"{label}:tool_loop",
@@ -260,17 +264,26 @@ async def _generate_turn_with_context_recovery(
             tools=tools,
             llm_runtime=llm_runtime,
             llm_client=llm_client,
+            estimated_input_tokens=input_tokens,
         )
         _require_complete_turn(response, label)
         return response
 
     try:
-        return messages, await generate(messages), None
+        return (
+            messages,
+            await generate(messages, input_tokens=estimated_input_tokens),
+            None,
+        )
     except AgentIntegrationError as exc:
-        if not _is_context_overflow_error(exc):
+        if exc.error_code is not LLMErrorCode.CONTEXT_OVERFLOW:
             raise
 
-    compacted_messages, checkpoint = await _compact_messages_for_next_turn(
+    (
+        compacted_messages,
+        checkpoint,
+        compacted_tokens,
+    ) = await _compact_messages_for_next_turn(
         context,
         label=label,
         messages=messages,
@@ -280,7 +293,11 @@ async def _generate_turn_with_context_recovery(
         llm_client=llm_client,
         force=True,
     )
-    return compacted_messages, await generate(compacted_messages), checkpoint
+    return (
+        compacted_messages,
+        await generate(compacted_messages, input_tokens=compacted_tokens),
+        checkpoint,
+    )
 
 
 class AgentLoop:
@@ -298,7 +315,7 @@ class AgentLoop:
         abort_signal = context.abort_signal
         throw_if_aborted(abort_signal)
         registry = context.tool_registry
-        available_tools = list_available_turn_tools(registry)
+        available_tools = list_tool_definitions(registry)
         llm_tools = available_tools
         budget_config = self._budget_config(context, llm_runtime)
         activity: list[dict[str, object]] = []
@@ -314,7 +331,6 @@ class AgentLoop:
         ]
         await emit_tool_loop_event(
             context,
-            label,
             AgentEventType.TOOL_LOOP_STARTED,
             {
                 "label": context.label,
@@ -330,7 +346,14 @@ class AgentLoop:
             throw_if_aborted(abort_signal)
             iteration += 1
             try:
-                messages, checkpoint = await _compact_messages_for_next_turn(
+                # The compaction result already knows the provider-visible size of
+                # the messages it returns, so the turn request reuses it instead of
+                # serializing the same transcript a second time.
+                (
+                    compacted_messages,
+                    checkpoint,
+                    input_tokens,
+                ) = await _compact_messages_for_next_turn(
                     context,
                     label=label,
                     messages=messages,
@@ -339,6 +362,7 @@ class AgentLoop:
                     llm_runtime=llm_runtime,
                     llm_client=llm_client,
                 )
+                messages = compacted_messages
                 if checkpoint is not None:
                     session_mutations.append(checkpoint)
                 (
@@ -353,6 +377,7 @@ class AgentLoop:
                     config=budget_config,
                     llm_runtime=llm_runtime,
                     llm_client=llm_client,
+                    estimated_input_tokens=input_tokens,
                 )
                 if recovery_checkpoint is not None:
                     session_mutations.append(recovery_checkpoint)
@@ -370,12 +395,9 @@ class AgentLoop:
                 activity.append(payload)
                 await emit_tool_loop_event(
                     context,
-                    label,
                     AgentEventType.TOOL_LOOP_FAILED,
                     payload,
                 )
-                raise
-            except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 result = ToolLoopResult(
@@ -391,7 +413,6 @@ class AgentLoop:
                 activity.append(payload)
                 await emit_tool_loop_event(
                     context,
-                    label,
                     AgentEventType.TOOL_LOOP_FAILED,
                     payload,
                 )
@@ -403,7 +424,6 @@ class AgentLoop:
                 final_content = content.strip() if content is not None else ""
                 await emit_tool_loop_event(
                     context,
-                    label,
                     AgentEventType.TOOL_LOOP_STOPPED,
                     {
                         "label": context.label,
@@ -428,7 +448,9 @@ class AgentLoop:
             ]
             assistant_message = _append_assistant_response(messages, response)
             session_mutations.append(MessageAppended(assistant_message))
-            calls_to_execute: list[tuple[object, LLMToolCall, int]] = []
+            calls_to_execute: list[
+                tuple[object, LLMToolCall, int, ProviderJsonObject]
+            ] = []
             for raw_call, normalized_call in zip(
                 tool_calls,
                 normalized_calls,
@@ -436,30 +458,38 @@ class AgentLoop:
             ):
                 throw_if_aborted(abort_signal)
                 sequence += 1
+                traced_arguments = trace_tool_arguments(
+                    registry,
+                    normalized_call["name"],
+                    normalized_call["arguments"],
+                )
                 await emit_tool_loop_event(
                     context,
-                    label,
                     AgentEventType.TOOL_CALL_REQUESTED,
                     {
                         "label": context.label,
                         "tool_call_id": normalized_call["id"],
                         "tool_name": normalized_call["name"],
-                        "arguments": trace_tool_arguments(
-                            registry,
-                            normalized_call["name"],
-                            normalized_call["arguments"],
-                        ),
+                        "arguments": traced_arguments,
                     },
                 )
-                calls_to_execute.append((raw_call, normalized_call, sequence))
+                calls_to_execute.append(
+                    (raw_call, normalized_call, sequence, traced_arguments)
+                )
+
+            # Build each result record once; the same (record, text) pair feeds the
+            # progress event and the transcript tool message.
+            records: dict[int, tuple[dict[str, object], str]] = {}
 
             async def emit_completed_result(result: ToolLoopResult) -> None:
-                record, _ = _model_tool_message(result)
+                # Build the record once and reuse it for the transcript below;
+                # the sink gets its own shallow copy as before.
+                record, tool_text = _model_tool_message(result)
+                records[result.sequence] = (record, tool_text)
                 await emit_tool_loop_event(
                     context,
-                    label,
                     event_type_for_result(result),
-                    record,
+                    dict(record),
                 )
 
             results = await execute_tool_call_batch(
@@ -475,7 +505,7 @@ class AgentLoop:
                 results,
                 strict=True,
             ):
-                record, tool_text = _model_tool_message(result)
+                record, tool_text = records[result.sequence]
                 activity.append(record)
                 tool_message: ChatMessage = {
                     "role": "tool",

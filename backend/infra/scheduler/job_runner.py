@@ -9,13 +9,13 @@ import logging
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import UTC, date, datetime, timedelta
-from zoneinfo import ZoneInfo
 
 from apscheduler.jobstores.base import JobLookupError
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from backend.business.runs.pipeline_stages import MARKET_TIMEZONE
 from backend.business.schedules import StrategySchedule
 from backend.business.settings.models import (
     DEFAULT_DREAM_SCHEDULE_TIME,
@@ -26,11 +26,14 @@ from backend.business.shared import (
     ServiceIntegrationError,
 )
 from backend.infra.calendar import is_trading_day
-from backend.infra.lease_guard import LeaseLostError, run_while_lease_valid
+from backend.infra.lease_guard import (
+    LeaseLostError,
+    renew_lease_loop,
+    run_with_renewing_lease,
+)
 from backend.infra.repositories.task_lease_repo import TaskLeaseRepository
 
 logger = logging.getLogger(__name__)
-MARKET_TIMEZONE = ZoneInfo("Asia/Shanghai")
 ACCOUNT_REFRESH_JOB_ID = "account-cache:market-hours"
 MEMORY_DREAM_JOB_ID = "memory-dream:nightly"
 SCHEDULER_MEMORY_DREAM_LEASE_KEY = "scheduler:memory-dream"
@@ -97,17 +100,6 @@ class JobRunner:
         lease_lock = self._lease_locks.setdefault(lease_key, asyncio.Lock())
         async with lease_lock:
             owner_id = f"{self._owner_id}:{uuid.uuid4().hex}"
-            async with self._session_factory() as session:
-                lease_repo = TaskLeaseRepository(session)
-                acquired = await lease_repo.try_acquire(
-                    lease_key=lease_key,
-                    owner_id=owner_id,
-                    lease_seconds=SCHEDULER_LEASE_SECONDS,
-                )
-                if not acquired:
-                    logger.debug("another process owns scheduler lease; skip tick")
-                    return
-                await session.commit()
 
             async def ensure_lease() -> None:
                 async with self._session_factory() as session:
@@ -118,31 +110,18 @@ class JobRunner:
                 if not owned:
                     raise LeaseLostError(f"scheduler lease lost before {task_name}")
 
-            stop_renewal = asyncio.Event()
-            lease_lost = asyncio.Event()
-            renewal_task = asyncio.create_task(
-                self._renew_leader_lease(lease_key, owner_id, stop_renewal, lease_lost),
-                name=f"aniu-scheduler-lease-renewal:{lease_key}",
+            ran = await run_with_renewing_lease(
+                lambda: handler(ensure_lease),
+                session_factory=self._session_factory,
+                lease_key=lease_key,
+                owner_id=owner_id,
+                lease_seconds=SCHEDULER_LEASE_SECONDS,
+                renew=self._renew_leader_lease,
+                renewal_task_name=f"aniu-scheduler-lease-renewal:{lease_key}",
+                task_name=task_name,
             )
-            try:
-                await run_while_lease_valid(
-                    lambda: handler(ensure_lease),
-                    lease_lost=lease_lost,
-                    task_name=task_name,
-                )
-            finally:
-                stop_renewal.set()
-                renewal_task.cancel()
-                try:
-                    await renewal_task
-                except asyncio.CancelledError:
-                    pass
-                async with self._session_factory() as session:
-                    await TaskLeaseRepository(session).release(
-                        lease_key=lease_key,
-                        owner_id=owner_id,
-                    )
-                    await session.commit()
+            if not ran:
+                logger.debug("another process owns scheduler lease; skip tick")
 
     async def _renew_leader_lease(
         self,
@@ -151,33 +130,17 @@ class JobRunner:
         stop: asyncio.Event,
         lease_lost: asyncio.Event,
     ) -> None:
-        while True:
-            try:
-                await asyncio.wait_for(
-                    stop.wait(), timeout=SCHEDULER_LEASE_RENEW_SECONDS
-                )
-                return
-            except TimeoutError:
-                pass
-            try:
-                async with self._session_factory() as session:
-                    renewed = await TaskLeaseRepository(session).renew(
-                        lease_key=lease_key,
-                        owner_id=owner_id,
-                        lease_seconds=SCHEDULER_LEASE_SECONDS,
-                    )
-                    await session.commit()
-                if not renewed:
-                    logger.warning(
-                        "scheduler lease was lost",
-                        extra={"lease_key": lease_key},
-                    )
-                    lease_lost.set()
-                    return
-            except Exception:
-                logger.exception("failed to renew scheduler leader lease")
-                lease_lost.set()
-                return
+        await renew_lease_loop(
+            session_factory=self._session_factory,
+            lease_key=lease_key,
+            owner_id=owner_id,
+            lease_seconds=SCHEDULER_LEASE_SECONDS,
+            renew_seconds=SCHEDULER_LEASE_RENEW_SECONDS,
+            stop=stop,
+            lease_lost=lease_lost,
+            lost_message="scheduler lease was lost",
+            error_message="failed to renew scheduler leader lease",
+        )
 
     async def sync_all(self, schedules: list[StrategySchedule]) -> None:
         if not self._enabled:
@@ -292,16 +255,7 @@ class JobRunner:
         if schedule is None or not schedule.enabled:
             return
 
-        if schedule.task_type == "market_analysis":
-            await self._run_market_analysis(schedule, lease_check)
-        else:
-            # Fail closed: unsupported types must never silently no-op.
-            logger.error(
-                "unsupported schedule task_type refused: schedule_id=%s task_type=%s",
-                schedule.schedule_id,
-                schedule.task_type,
-            )
-            raise ValueError(f"unsupported schedule task_type: {schedule.task_type}")
+        await self._run_market_analysis(schedule, lease_check)
 
     async def refresh_account_cache_now(self) -> None:
         if not self._enabled:

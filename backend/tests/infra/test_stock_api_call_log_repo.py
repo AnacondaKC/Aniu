@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import pytest
 
-from backend.business.stock_api_logs.models import StockApiCallLogSummary
+from backend.business.stock_api_logs.models import (
+    StockApiCallLogSummary,
+    StockApiToolCall,
+)
 from backend.infra.repositories.stock_api_call_log_repo import (
-    StockApiCallLogRecord,
     StockApiCallLogRepository,
 )
 
@@ -15,7 +17,7 @@ from backend.infra.repositories.stock_api_call_log_repo import (
 async def test_tool_call_logs_can_be_filtered_and_summarized(session) -> None:
     repository = StockApiCallLogRepository(session)
     await repository.append(
-        StockApiCallLogRecord(
+        StockApiToolCall(
             tool_source="mx",
             tool_id="data",
             parameters={"query": "贵州茅台行情"},
@@ -25,7 +27,7 @@ async def test_tool_call_logs_can_be_filtered_and_summarized(session) -> None:
         )
     )
     await repository.append(
-        StockApiCallLogRecord(
+        StockApiToolCall(
             tool_source="public",
             tool_id="stock_quote",
             parameters={"symbols": ["600519.SH"]},
@@ -63,7 +65,7 @@ async def test_tool_call_log_rejects_a_non_catalog_tool(session) -> None:
 
     with pytest.raises(ValueError, match="unsupported data-interface tool log"):
         await repository.append(
-            StockApiCallLogRecord(
+            StockApiToolCall(
                 tool_source="public",
                 tool_id="quote.snapshot",
                 parameters={},

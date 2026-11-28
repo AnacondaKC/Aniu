@@ -43,44 +43,6 @@ class FakeMarketOverviewService:
             ],
         }
 
-    async def get_market_overview(self) -> dict[str, object]:
-        return {
-            "generated_at": "2026-07-31T08:00:00Z",
-            "indices": [],
-            "trends": [],
-            "turnover": {"today_amount": None},
-            "breadth": None,
-            "rankings": {
-                "gainers": [],
-                "losers": [],
-                "net_inflow": [],
-                "net_outflow": [],
-            },
-            "hotspots": {"industry": [], "concept": []},
-            "headlines": [],
-            "flash_news": [],
-            "errors": [
-                {"resource": "index", "item_id": None, "message": "行情源暂时不可用"}
-            ],
-        }
-
-
-@pytest.mark.asyncio
-async def test_market_overview_endpoint_returns_partial_snapshot(
-    api_client: AsyncClient,
-) -> None:
-    app.dependency_overrides[get_market_overview_service] = FakeMarketOverviewService
-
-    response = await api_client.get("/api/aniu/market/overview")
-
-    assert response.status_code == 200
-    body = response.json()
-    assert body["breadth"] is None
-    assert body["turnover"]["today_amount"] is None
-    assert body["errors"] == [
-        {"resource": "index", "item_id": None, "message": "行情源暂时不可用"}
-    ]
-
 
 @pytest.mark.asyncio
 async def test_split_market_endpoints_return_independent_payloads(

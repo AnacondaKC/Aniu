@@ -2,18 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from backend.stock_api.models import StockApiErrorCategory
 
-type ErrorCategory = Literal[
-    "timeout",
-    "network",
-    "rate_limited",
-    "upstream_http",
-    "invalid_response",
-    "business_failure",
-    "cancelled",
-    "unknown",
-]
+type ErrorCategory = StockApiErrorCategory
 
 
 class PublicStockDataError(Exception):

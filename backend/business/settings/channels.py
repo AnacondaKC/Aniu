@@ -134,22 +134,7 @@ class ModelChannelService:
             else await self._selected_model_repo.list_by_channel(stored.profile_id)
         )
         rebound_models = [
-            SelectedModel(
-                channel_profile_id=stored.profile_id,
-                model_name=model.model_name,
-                label=model.label,
-                provider_id=model.provider_id,
-                context_window_tokens=model.context_window_tokens,
-                max_output_tokens=model.max_output_tokens,
-                input_price_per_million=model.input_price_per_million,
-                output_price_per_million=model.output_price_per_million,
-                cache_read_price_per_million=model.cache_read_price_per_million,
-                cache_write_price_per_million=model.cache_write_price_per_million,
-                thinking_efforts=model.thinking_efforts,
-                sort_order=model.sort_order,
-                created_at=model.created_at,
-                updated_at=model.updated_at,
-            )
+            replace(model, channel_profile_id=stored.profile_id)
             for model in selected_models
         ]
         stored_models = await self._selected_model_repo.replace_for_channel(

@@ -17,7 +17,6 @@ from typing import Any, cast
 
 from backend.infra.runtime_paths import default_log_file
 
-DEFAULT_LOG_FILE = default_log_file()
 DEFAULT_LOG_MAX_BYTES = 10 * 1024 * 1024
 DEFAULT_LOG_BACKUP_COUNT = 5
 PRIVATE_LOG_FILE_MODE = 0o600
@@ -57,11 +56,9 @@ SENSITIVE_KEY_SUFFIXES = (
 )
 STRUCTURED_FIELDS = (
     "request_id",
-    "user_id",
     "run_id",
     "job_id",
     "schedule_id",
-    "worker_id",
     "event_seq",
     "stage_id",
     "step_id",
@@ -88,7 +85,6 @@ STRUCTURED_FIELDS = (
     "current_state",
 )
 HEALTH_ACCESS_PATHS = frozenset({"/health", "/health/live"})
-LOG_RECORD_BUILTINS = frozenset(logging.makeLogRecord({}).__dict__)
 
 BEARER_PATTERN = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+")
 OPENAI_KEY_PATTERN = re.compile(r"\bsk-[A-Za-z0-9_-]{8,}\b")
@@ -238,24 +234,6 @@ def redact_value(value: object, *, key: object | None = None) -> object:
     return value
 
 
-class RedactionFilter(logging.Filter):
-    """Apply the same secret redaction policy to every handler."""
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        if not isinstance(record.msg, str):
-            record.msg = redact_value(record.msg)
-        if isinstance(record.args, dict):
-            record.args = {
-                key: redact_value(value, key=key) for key, value in record.args.items()
-            }
-        elif isinstance(record.args, tuple):
-            record.args = tuple(redact_value(value) for value in record.args)
-        for key, value in tuple(record.__dict__.items()):
-            if key not in LOG_RECORD_BUILTINS:
-                setattr(record, key, redact_value(value, key=key))
-        return True
-
-
 class HealthAccessFilter(logging.Filter):
     """Drop successful high-frequency liveness access logs, but retain failures."""
 
@@ -288,7 +266,11 @@ class StructuredJsonFormatter(logging.Formatter):
     """Emit one JSON object per line with a stable field contract."""
 
     def format(self, record: logging.LogRecord) -> str:
-        message = redact_text(record.getMessage())
+        message = redact_text(
+            record.getMessage()
+            if isinstance(record.msg, str)
+            else str(redact_value(record.msg))
+        )
         payload: dict[str, object] = {
             "timestamp": datetime.now(tz=UTC).isoformat(timespec="milliseconds"),
             "level": record.levelname,
@@ -392,7 +374,7 @@ def build_logging_config(settings: LoggingSettings) -> dict[str, Any]:
         "console": {
             "class": "logging.StreamHandler",
             "formatter": "structured",
-            "filters": ["redaction", "health_access"],
+            "filters": ["health_access"],
             "stream": "ext://sys.stdout",
         }
     }
@@ -405,7 +387,7 @@ def build_logging_config(settings: LoggingSettings) -> dict[str, Any]:
                     "backend.infra.observability.log_config.PrivateRotatingFileHandler"
                 ),
                 "formatter": "structured",
-                "filters": ["redaction", "health_access"],
+                "filters": ["health_access"],
                 "filename": str(file_path),
                 "maxBytes": settings.max_bytes,
                 "backupCount": settings.backup_count,
@@ -417,7 +399,6 @@ def build_logging_config(settings: LoggingSettings) -> dict[str, Any]:
         "version": 1,
         "disable_existing_loggers": False,
         "filters": {
-            "redaction": {"()": RedactionFilter},
             "health_access": {"()": HealthAccessFilter},
         },
         "formatters": {
@@ -447,7 +428,6 @@ __all__ = [
     "HealthAccessFilter",
     "LoggingSettings",
     "PrivateRotatingFileHandler",
-    "RedactionFilter",
     "StructuredJsonFormatter",
     "build_logging_config",
     "redact_text",

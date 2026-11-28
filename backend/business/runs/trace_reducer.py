@@ -6,7 +6,6 @@ Illegal transitions raise ``ValueError`` so callers can fail closed.
 
 from __future__ import annotations
 
-from copy import deepcopy
 from datetime import datetime
 
 from backend.business.runs.pipeline_stages import (
@@ -19,25 +18,21 @@ from backend.business.runs.run_events import (
     StageDegraded,
     StageEntered,
     StageFailed,
-    StageSkipped,
-    TextDelta,
     ToolCallFinished,
     ToolCallStarted,
     TraceEvent,
 )
-from backend.business.runs.run_trace import RunTrace, TraceStage, TraceStep, utc_now
+from backend.business.runs.run_trace import RunTrace, TraceStage, TraceStep
 
 
 def reduce_trace(trace: RunTrace, event: TraceEvent) -> RunTrace:
-    """Apply one event and return a new ``RunTrace`` (input is not mutated)."""
+    """Apply one event to ``trace`` in place and return it."""
 
-    next_trace = deepcopy(trace)
+    next_trace = trace
     if isinstance(event, StageEntered):
         _apply_stage_entered(next_trace, event)
     elif isinstance(event, StageCompleted):
         _apply_stage_completed(next_trace, event)
-    elif isinstance(event, StageSkipped):
-        _apply_stage_skipped(next_trace, event)
     elif isinstance(event, StageDegraded):
         _apply_stage_degraded(next_trace, event)
     elif isinstance(event, StageFailed):
@@ -46,18 +41,9 @@ def reduce_trace(trace: RunTrace, event: TraceEvent) -> RunTrace:
         _apply_tool_started(next_trace, event)
     elif isinstance(event, ToolCallFinished):
         _apply_tool_finished(next_trace, event)
-    elif isinstance(event, TextDelta):
-        _apply_text_delta(next_trace, event)
     else:  # pragma: no cover - exhaustiveness guard
         raise ValueError(f"unsupported trace event: {type(event)!r}")
-    if event.event_seq is not None:
-        if event.event_seq <= trace.event_seq:
-            raise ValueError(
-                f"event_seq must advance beyond {trace.event_seq}: {event.event_seq}"
-            )
-        next_trace.event_seq = event.event_seq
-    else:
-        next_trace.event_seq = trace.event_seq + 1
+    next_trace.event_seq = trace.event_seq + 1
     next_trace.updated_at = _event_time(event)
     return next_trace
 
@@ -139,7 +125,7 @@ def _apply_stage_entered(trace: RunTrace, event: StageEntered) -> None:
         )
     elif stage.status != "pending":
         raise ValueError(f"cannot re-enter stage: {stage.stage_id}")
-    now = event.occurred_at or utc_now()
+    now = event.occurred_at
     if stage.started_at is None:
         stage.started_at = now
     stage.status = "running"
@@ -156,7 +142,7 @@ def _close_running_steps(stage: TraceStage, *, status: str, now: datetime) -> No
 
 def _apply_stage_completed(trace: RunTrace, event: StageCompleted) -> None:
     stage = _ensure_stage(trace, event.stage_name)
-    now = event.occurred_at or utc_now()
+    now = event.occurred_at
     if stage.status == "failed":
         raise ValueError(f"cannot complete failed stage: {stage.stage_id}")
     stage.status = "completed"
@@ -168,24 +154,9 @@ def _apply_stage_completed(trace: RunTrace, event: StageCompleted) -> None:
         trace.current_stage_id = None
 
 
-def _apply_stage_skipped(trace: RunTrace, event: StageSkipped) -> None:
-    stage = _ensure_stage(trace, event.stage_name)
-    now = event.occurred_at or utc_now()
-    if stage.status == "failed":
-        raise ValueError(f"cannot skip failed stage: {stage.stage_id}")
-    if stage.started_at is None:
-        stage.started_at = now
-    stage.status = "skipped"
-    stage.summary = event.summary
-    stage.ended_at = now
-    _close_running_steps(stage, status="blocked", now=now)
-    if trace.current_stage_id == stage.stage_id:
-        trace.current_stage_id = None
-
-
 def _apply_stage_degraded(trace: RunTrace, event: StageDegraded) -> None:
     stage = _ensure_stage(trace, event.stage_name)
-    now = event.occurred_at or utc_now()
+    now = event.occurred_at
     if stage.started_at is None:
         stage.started_at = now
     stage.status = "degraded"
@@ -198,7 +169,7 @@ def _apply_stage_degraded(trace: RunTrace, event: StageDegraded) -> None:
 
 def _apply_stage_failed(trace: RunTrace, event: StageFailed) -> None:
     stage = _ensure_stage(trace, event.stage_name)
-    now = event.occurred_at or utc_now()
+    now = event.occurred_at
     stage.status = "failed"
     if event.summary is not None:
         stage.summary = event.summary
@@ -225,7 +196,7 @@ def _apply_tool_started(trace: RunTrace, event: ToolCallStarted) -> None:
         raise ValueError(
             f"cannot start tool on stage in status {stage.status}: {stage.stage_id}"
         )
-    now = event.occurred_at or utc_now()
+    now = event.occurred_at
     step_id = _tool_step_id(event.tool_call_id, event.tool_name)
     step = _find_step(stage, step_id)
     if step is None:
@@ -260,7 +231,7 @@ def _apply_tool_started(trace: RunTrace, event: ToolCallStarted) -> None:
 
 def _apply_tool_finished(trace: RunTrace, event: ToolCallFinished) -> None:
     stage = _ensure_stage(trace, event.stage_name)
-    now = event.occurred_at or utc_now()
+    now = event.occurred_at
     step_id = _tool_step_id(event.tool_call_id, event.tool_name)
     step = _find_step(stage, step_id)
     if step is None:
@@ -301,30 +272,3 @@ def _move_result_to_end(stage: TraceStage) -> None:
             continue
         stage.steps.append(stage.steps.pop(index))
         return
-
-
-def _apply_text_delta(trace: RunTrace, event: TextDelta) -> None:
-    if not event.delta:
-        return
-    stage = _ensure_stage(trace, event.stage_name)
-    now = event.occurred_at or utc_now()
-    step = _find_step(stage, event.step_id)
-    step_type = "thinking" if event.channel == "thinking" else "result"
-    if step is None:
-        step = TraceStep(
-            step_id=event.step_id,
-            type=step_type,
-            title="thinking" if step_type == "thinking" else "result",
-            status="running",
-            content="",
-        )
-        stage.steps.append(step)
-    if step.started_at is None:
-        step.started_at = now
-    step.status = "running"
-    step.content = f"{step.content or ''}{event.delta}"
-    if stage.status == "pending":
-        stage.status = "running"
-        if stage.started_at is None:
-            stage.started_at = now
-    trace.current_stage_id = stage.stage_id

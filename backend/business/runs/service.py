@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime
+from datetime import datetime
+from functools import partial
 
 from backend.business.runs import (
     ACTIVE_JOB_STATUSES,
@@ -21,9 +22,13 @@ from backend.business.runs.dto import (
     run_summary_dto_from_row,
     to_run_detail_dto,
 )
+from backend.business.runs.failure import record_terminal_run
 from backend.business.runs.ports import RunJobRepositoryPort, RunRepositoryPort
 from backend.business.runs.queries import GetRunDetailQuery, ListRunsQuery
-from backend.business.runs.trace_support import RunTraceSupport
+from backend.business.runs.trace_support import (
+    HasSnapshotSubscribers,
+    RunTraceSupport,
+)
 from backend.business.settings import (
     STRATEGY_STAGE_IDS,
     AppSettings,
@@ -38,12 +43,14 @@ from backend.business.shared import (
     RunDeletionNotAllowedError,
     RunNotFoundError,
     ServiceConfigurationError,
+    utc_now,
 )
 from backend.business.shared.enums import RunState, RunStatus
 
 NowProvider = Callable[[], datetime]
 ExecutionGuard = Callable[[], Awaitable[None]]
 RunSnapshotPublisher = Callable[[int, object], Awaitable[None]]
+_SUMMARY_SKIP_STATES = frozenset({RunState.SUMMARY.value, RunState.FAILED.value})
 logger = logging.getLogger(__name__)
 
 
@@ -61,6 +68,7 @@ class RunService:
         abort_registry: ActiveRunAbortRegistry,
         committer: CommitterPort | None = None,
         snapshot_publisher: RunSnapshotPublisher | None = None,
+        has_subscribers: HasSnapshotSubscribers | None = None,
         now_provider: NowProvider | None = None,
     ) -> None:
         self._run_repo = run_repo
@@ -68,7 +76,7 @@ class RunService:
         self._run_job_repo = run_job_repo
         self._abort_registry = abort_registry
         self._committer = committer
-        self._now_provider = now_provider or (lambda: datetime.now(tz=UTC))
+        self._now_provider = now_provider or utc_now
         self._model_resolver = ModelSelectionResolver(
             model_profile_repo=model_profile_repo,
             selected_model_repo=selected_model_repo,
@@ -77,6 +85,7 @@ class RunService:
             run_repo=run_repo,
             committer=committer,
             snapshot_publisher=snapshot_publisher,
+            has_subscribers=has_subscribers,
         )
 
     async def create_run(
@@ -163,18 +172,11 @@ class RunService:
             run = await self._run_repo.get_running_run()
             if run is None or run.run_id != run_id:
                 raise RunNotFoundError(run_id)
-            if self._abort_registry.abort(run_id, reason):
+            if self._abort_registry.abort(run_id):
                 return
             await self._record_aborted_run(run, reason)
             return
-        self._abort_registry.abort(run_id, reason)
-        if getattr(job.status, "value", job.status) == "CANCELLED":
-            run = await self._run_repo.get_by_id(run_id)
-            if run is not None and run.status is RunStatus.RUNNING:
-                await self._record_aborted_run(run, reason)
-            else:
-                await self._commit()
-            return
+        self._abort_registry.abort(run_id)
         await self._commit()
 
     def _build_snapshot(
@@ -249,13 +251,16 @@ class RunService:
         return settings, models
 
     async def _record_aborted_run(self, run: StrategyRun, reason: str) -> None:
-        previous_state = run.current_state.value
-        run.abort()
-        await self._run_repo.save(run)
         recorder = self._trace.make_recorder(run)
         message = f"运行已中止：strategy run aborted: run_id={run.run_id}"
-        if previous_state not in {RunState.SUMMARY.value, RunState.FAILED.value}:
-            await recorder.fail_stage(previous_state, message)
+        await record_terminal_run(
+            run,
+            reason=f"strategy run aborted: run_id={run.run_id}",
+            recorder=recorder,
+            aborted=True,
+            skip_states=_SUMMARY_SKIP_STATES,
+            persist=partial(self._run_repo.save, run),
+        )
         await recorder.enter_stage("Summary")
         await recorder.set_status_step(
             "Summary",

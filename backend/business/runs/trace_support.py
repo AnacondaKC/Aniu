@@ -9,10 +9,11 @@ from backend.business.runs import StrategyRun
 from backend.business.runs.dto import to_run_detail_dto
 from backend.business.runs.ports import RunRepositoryPort
 from backend.business.runs.traces import RunTraceRecorder
+from backend.business.runs.traces.recorder import PersistRun
 from backend.business.shared import CommitterPort
 
 RunSnapshotPublisher = Callable[[int, object], Awaitable[None]]
-PersistRun = Callable[[StrategyRun], Awaitable[StrategyRun]]
+HasSnapshotSubscribers = Callable[[int], bool]
 logger = logging.getLogger(__name__)
 
 
@@ -23,10 +24,12 @@ class RunTraceSupport:
         run_repo: RunRepositoryPort,
         committer: CommitterPort | None,
         snapshot_publisher: RunSnapshotPublisher | None,
+        has_subscribers: HasSnapshotSubscribers | None = None,
     ) -> None:
         self._run_repo = run_repo
         self._committer = committer
         self._snapshot_publisher = snapshot_publisher
+        self._has_subscribers = has_subscribers
 
     def make_recorder(
         self,
@@ -59,10 +62,3 @@ class RunTraceSupport:
     async def _commit(self) -> None:
         if self._committer is not None:
             await self._committer.commit()
-
-    def _has_subscribers(self, run_id: int) -> bool:
-        hub = getattr(self._snapshot_publisher, "__self__", None)
-        if hub is None:
-            return True
-        has = getattr(hub, "has_subscribers", None)
-        return True if not callable(has) else bool(has(run_id))

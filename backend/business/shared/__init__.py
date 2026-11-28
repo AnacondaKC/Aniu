@@ -1,5 +1,6 @@
 """Shared business primitives."""
 
+from backend.business.shared.clock import utc_now
 from backend.business.shared.enums import (
     RunState,
     RunStatus,
@@ -50,4 +51,5 @@ __all__ = [
     "classify_http_status",
     "is_retryable",
     "json_safe",
+    "utc_now",
 ]

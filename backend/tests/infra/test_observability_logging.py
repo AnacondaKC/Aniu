@@ -13,7 +13,6 @@ from backend.infra.observability import (
     HealthAccessFilter,
     LoggingSettings,
     PrivateRotatingFileHandler,
-    RedactionFilter,
     StructuredJsonFormatter,
     build_logging_config,
     redact_text,
@@ -57,7 +56,6 @@ def test_structured_formatter_exposes_context_and_redacts_secrets() -> None:
         },
     )
 
-    assert RedactionFilter().filter(record) is True
     payload = json.loads(StructuredJsonFormatter().format(record))
 
     assert payload["run_id"] == 20260729101
@@ -116,7 +114,6 @@ def test_logging_config_prepares_private_rotating_file(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     handler.setFormatter(StructuredJsonFormatter())
-    handler.addFilter(RedactionFilter())
     logger = logging.Logger("backend.rotation-test", level=logging.INFO)
     logger.addHandler(handler)
     for index in range(8):
@@ -132,7 +129,7 @@ def test_logging_config_prepares_private_rotating_file(tmp_path: Path) -> None:
     assert (tmp_path / "logs" / "aniu.log.1").stat().st_mode & 0o777 == 0o600
 
 
-def test_redaction_filter_scrubs_nested_sensitive_keys() -> None:
+def test_formatter_scrubs_nested_sensitive_keys_in_structured_messages() -> None:
     record = _record(
         message={
             "authorization": "Bearer nested-secret",
@@ -144,7 +141,6 @@ def test_redaction_filter_scrubs_nested_sensitive_keys() -> None:
         }
     )
 
-    assert RedactionFilter().filter(record) is True
     payload = json.loads(StructuredJsonFormatter().format(record))
     serialized = json.dumps(payload)
 
@@ -158,14 +154,12 @@ def test_redaction_filter_scrubs_nested_sensitive_keys() -> None:
 def test_formatter_redacts_exception_messages() -> None:
     try:
         raise RuntimeError(
-            "provider failed api_key=test-exception-key "
-            "authorization=Bearer jwt-secret"
+            "provider failed api_key=test-exception-key authorization=Bearer jwt-secret"
         )
     except RuntimeError:
         record = _record(message="provider request failed")
         record.exc_info = sys.exc_info()
 
-    assert RedactionFilter().filter(record) is True
     payload = json.loads(StructuredJsonFormatter().format(record))
     serialized = json.dumps(payload)
 

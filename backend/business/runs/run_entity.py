@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
+from datetime import datetime
 
 from backend.business.runs.run_trace import RunTrace, empty_trace
 from backend.business.runs.state_machine_rules import INITIAL_STATE, assert_transition
@@ -16,18 +16,13 @@ from backend.business.settings import (
     default_stage_settings,
     normalize_stage_settings,
 )
+from backend.business.shared import utc_now
 from backend.business.shared.enums import RunState, RunStatus, TriggerSource
 from backend.business.shared.trading.value_objects import (
     coerce_enum,
     ensure_non_empty_str,
     ensure_positive_int,
 )
-
-
-def utc_now() -> datetime:
-    """Return the current UTC time."""
-
-    return datetime.now(tz=UTC)
 
 
 @dataclass(frozen=True, slots=True)

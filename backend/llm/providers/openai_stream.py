@@ -19,19 +19,10 @@ from backend.llm.contracts import (
     ThinkingContent,
     ToolCallContent,
     Usage,
+    tool_call_content,
 )
 from backend.llm.errors import LLMConfigurationError, empty_response, invalid_response
-from backend.llm.events import (
-    ReasoningDelta,
-    ReasoningEnded,
-    ReasoningStarted,
-    TextDelta,
-    TextEnded,
-    TextStarted,
-    ToolCallDelta,
-    ToolCallEnded,
-    ToolCallStarted,
-)
+from backend.llm.events import ReasoningDelta, TextDelta
 from backend.llm.providers.extract import _openai_stop_reason
 from backend.llm.providers.http import _parse_tool_arguments
 from backend.llm.providers.types import EventSink
@@ -81,11 +72,9 @@ def _reasoning_detail_objects(delta: dict[str, Any]) -> tuple[ProviderJsonObject
 
 @dataclass(slots=True)
 class _ToolState:
-    content_index: int
     id: str = ""
     name_parts: list[str] = field(default_factory=list)
     argument_parts: list[str] = field(default_factory=list)
-    started: bool = False
     ended: bool = False
     tool_call: LLMToolCall | None = None
 
@@ -112,8 +101,6 @@ class OpenAIStreamAccumulator:
     )
     text_index: int | None = None
     reasoning_index: int | None = None
-    text_ended: bool = False
-    reasoning_ended: bool = False
     usage: Usage = field(default_factory=Usage)
     response_id: str | None = None
     response_model: str | None = None
@@ -160,13 +147,12 @@ class OpenAIStreamAccumulator:
             await self._accept_text(text, emit)
         raw_tool_calls = delta.get("tool_calls")
         if raw_tool_calls is not None:
-            await self._accept_tool_calls(raw_tool_calls, emit)
+            await self._accept_tool_calls(raw_tool_calls)
 
     async def _accept_reasoning(self, value: str, emit: EventSink) -> None:
         if self.reasoning_index is None:
             self.reasoning_index = len(self.order)
             self.order.append(("reasoning", 0))
-            await emit(ReasoningStarted(self.reasoning_index))
         self.reasoning_parts.append(value)
         await emit(ReasoningDelta(value, self.reasoning_index))
 
@@ -174,17 +160,16 @@ class OpenAIStreamAccumulator:
         if self.text_index is None:
             self.text_index = len(self.order)
             self.order.append(("text", 0))
-            await emit(TextStarted(self.text_index))
         self.text_parts.append(value)
         await emit(TextDelta(value, self.text_index))
 
-    async def _accept_tool_calls(self, value: object, emit: EventSink) -> None:
+    async def _accept_tool_calls(self, value: object) -> None:
         if not isinstance(value, list):
             raise invalid_response("OpenAI tool deltas must be an array")
         for raw_call in value:
-            await self._accept_tool_call(raw_call, emit)
+            await self._accept_tool_call(raw_call)
 
-    async def _accept_tool_call(self, value: object, emit: EventSink) -> None:
+    async def _accept_tool_call(self, value: object) -> None:
         if not isinstance(value, dict):
             raise invalid_response("OpenAI tool delta must be an object")
         raw_index = value.get("index", 0)
@@ -192,7 +177,7 @@ class OpenAIStreamAccumulator:
             raise invalid_response("OpenAI tool index must be an integer")
         state = self.tools.get(raw_index)
         if state is None:
-            state = _ToolState(content_index=len(self.order))
+            state = _ToolState()
             self.tools[raw_index] = state
             self.order.append(("tool", raw_index))
         raw_id = value.get("id")
@@ -204,39 +189,17 @@ class OpenAIStreamAccumulator:
         name = function.get("name")
         if isinstance(name, str) and name:
             state.name_parts.append(name)
-        await self._start_tool_if_ready(raw_index, state, emit)
         arguments = function.get("arguments")
         if isinstance(arguments, str) and arguments:
             state.argument_parts.append(arguments)
-            if state.started:
-                await emit(ToolCallDelta(state.content_index, arguments))
 
-    async def _start_tool_if_ready(
-        self,
-        tool_index: int,
-        state: _ToolState,
-        emit: EventSink,
-    ) -> None:
-        if state.started or not state.name:
-            return
-        await emit(
-            ToolCallStarted(
-                state.content_index,
-                state.id or f"tool-call-{tool_index}",
-                state.name,
-            )
-        )
-        state.started = True
-        if state.arguments:
-            await emit(ToolCallDelta(state.content_index, state.arguments))
-
-    async def finish(self, emit: EventSink) -> AssistantMessage:
+    async def finish(self) -> AssistantMessage:
         if not self.saw_finish_reason:
             raise invalid_response("OpenAI stream ended without finish_reason")
         stop_reason = _openai_stop_reason(self.finish_reason)
         blocks: list[AssistantContent] = []
         for kind, index in self.order:
-            block = await self._finish_block(kind, index, emit)
+            block = await self._finish_block(kind, index)
             if block is not None:
                 blocks.append(block)
         if not blocks:
@@ -244,49 +207,28 @@ class OpenAIStreamAccumulator:
         if self.refusal_parts:
             refusal = "".join(self.refusal_parts).strip()
             raise invalid_response(f"OpenAI model refused the request: {refusal}")
-        return AssistantMessage(
-            protocol=self.protocol,
-            model=self.model,
-            content=tuple(blocks),
-            usage=self.usage,
-            stop_reason=stop_reason,
-            response_id=self.response_id,
-            response_model=self.response_model,
-            reasoning_details=tuple(self.reasoning_details),
-        )
+        return self._message(blocks, stop_reason=stop_reason)
 
     async def _finish_block(
         self,
         kind: Literal["text", "reasoning", "tool"],
         index: int,
-        emit: EventSink,
     ) -> AssistantContent | None:
         if kind == "text":
             text = "".join(self.text_parts)
-            if self.text_index is not None and not self.text_ended:
-                await emit(TextEnded(text, self.text_index))
-                self.text_ended = True
             return TextContent(text) if text else None
         if kind == "reasoning":
             reasoning = "".join(self.reasoning_parts)
-            if self.reasoning_index is not None and not self.reasoning_ended:
-                await emit(ReasoningEnded(reasoning, self.reasoning_index))
-                self.reasoning_ended = True
             return ThinkingContent(reasoning) if reasoning else None
-        return await self._finish_tool(index, emit)
+        return await self._finish_tool(index)
 
-    async def _finish_tool(self, index: int, emit: EventSink) -> ToolCallContent:
+    async def _finish_tool(self, index: int) -> ToolCallContent:
         state = self.tools[index]
         if state.ended and state.tool_call is not None:
-            return ToolCallContent(
-                id=state.tool_call["id"],
-                name=state.tool_call["name"],
-                arguments=state.tool_call["arguments"],
-            )
+            return tool_call_content(state.tool_call)
         name = state.name.strip()
         if not name:
             raise invalid_response("OpenAI tool call name must not be empty")
-        await self._start_tool_if_ready(index, state, emit)
         tool_call = LLMToolCall(
             id=state.id.strip() or f"tool-call-{index}",
             name=name,
@@ -294,48 +236,41 @@ class OpenAIStreamAccumulator:
         )
         state.tool_call = tool_call
         state.ended = True
-        await emit(ToolCallEnded(state.content_index, tool_call))
-        return ToolCallContent(
-            id=tool_call["id"],
-            name=tool_call["name"],
-            arguments=tool_call["arguments"],
-        )
+        return tool_call_content(tool_call)
 
     async def failure_message(
         self,
-        emit: EventSink,
         *,
         stop_reason: StopReason,
         error_message: str,
     ) -> AssistantMessage:
-        """Close replayable blocks and retain all valid partial output."""
+        """Retain all valid partial output."""
 
         blocks: list[AssistantContent] = []
         for kind, index in self.order:
             if kind == "text":
                 text = "".join(self.text_parts)
-                if self.text_index is not None and not self.text_ended:
-                    await emit(TextEnded(text, self.text_index))
-                    self.text_ended = True
                 if text:
                     blocks.append(TextContent(text))
             elif kind == "reasoning":
                 reasoning = "".join(self.reasoning_parts)
-                if self.reasoning_index is not None and not self.reasoning_ended:
-                    await emit(ReasoningEnded(reasoning, self.reasoning_index))
-                    self.reasoning_ended = True
                 if reasoning:
                     blocks.append(ThinkingContent(reasoning))
-            else:
-                state = self.tools[index]
-                if state.tool_call is not None:
-                    blocks.append(
-                        ToolCallContent(
-                            id=state.tool_call["id"],
-                            name=state.tool_call["name"],
-                            arguments=state.tool_call["arguments"],
-                        )
-                    )
+            elif (tool_call := self.tools[index].tool_call) is not None:
+                blocks.append(tool_call_content(tool_call))
+        return self._message(
+            blocks,
+            stop_reason=stop_reason,
+            error_message=error_message,
+        )
+
+    def _message(
+        self,
+        blocks: list[AssistantContent],
+        *,
+        stop_reason: StopReason,
+        error_message: str | None = None,
+    ) -> AssistantMessage:
         return AssistantMessage(
             protocol=self.protocol,
             model=self.model,

@@ -16,12 +16,9 @@ def _integer(value: object) -> int:
 
 
 def openai_usage(value: object) -> Usage:
-    if value is None:
+    if not isinstance(value, dict):
         return Usage()
-    dump = getattr(value, "model_dump", None)
-    raw = dump() if callable(dump) else value
-    if not isinstance(raw, dict):
-        return Usage()
+    raw = value
     prompt_tokens = _integer(raw.get("prompt_tokens") or raw.get("input_tokens"))
     output_tokens = _integer(raw.get("completion_tokens") or raw.get("output_tokens"))
     prompt_details = raw.get("prompt_tokens_details")
@@ -51,12 +48,9 @@ def openai_usage(value: object) -> Usage:
 
 
 def anthropic_usage(value: object) -> Usage:
-    if value is None:
+    if not isinstance(value, dict):
         return Usage()
-    dump = getattr(value, "model_dump", None)
-    raw = dump() if callable(dump) else value
-    if not isinstance(raw, dict):
-        return Usage()
+    raw = value
     input_tokens = _integer(raw.get("input_tokens"))
     output_tokens = _integer(raw.get("output_tokens"))
     cache_read = _integer(raw.get("cache_read_input_tokens"))

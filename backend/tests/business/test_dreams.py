@@ -89,15 +89,18 @@ async def test_delete_removes_existing_dream_and_reports_missing_records() -> No
 @pytest.mark.asyncio
 async def test_prepare_manual_run_requeues_terminal_previous_day_dream() -> None:
     repository = InMemoryDreamRepository()
-    service = DreamService(repository, FakeAgent(), committer=Committer())
+    service = DreamService(
+        repository,
+        FakeAgent(),
+        committer=Committer(),
+        now_provider=lambda: datetime(2026, 8, 19, 12, tzinfo=UTC),
+    )
     dream = await service.create_or_get(date(2026, 8, 18))
     dream.start()
     dream.complete("旧结果")
     await repository.save(dream)
 
-    prepared = await service.prepare_manual_run(
-        now=datetime(2026, 8, 19, 12, tzinfo=UTC)
-    )
+    prepared = await service.prepare_manual_run()
 
     assert prepared.task_id == dream.task_id
     assert prepared.status is DreamStatus.PENDING

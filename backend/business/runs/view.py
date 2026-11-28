@@ -173,8 +173,7 @@ def _public_tool_target(arguments: object) -> str | None:
     return None
 
 
-def _tool_intent_line(step: TraceStep) -> str:
-    data = dict(step.data or {})
+def _tool_intent_line(step: TraceStep, data: dict[str, Any]) -> str:
     tool_name = _read_text(data.get("tool_name")) or step.title or "工具调用"
     label = tool_display_name(tool_name)
     if label == tool_name and step.title != "工具调用":
@@ -187,8 +186,8 @@ def _tool_intent_line(step: TraceStep) -> str:
 def _project_step(step: TraceStep) -> dict[str, object]:
     tool_call: dict[str, object] | None = None
     if step.type == "tool":
-        intent_line = _tool_intent_line(step)
         data = dict(step.data or {})
+        intent_line = _tool_intent_line(step, data)
         tool_name = _read_text(data.get("tool_name")) or step.title or "工具调用"
         arguments = data.get("arguments")
         argument_record = _as_record(arguments)

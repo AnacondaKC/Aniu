@@ -56,14 +56,14 @@ const channel: ModelProfile = {
 };
 
 describe("channel draft transformations", () => {
-  it("creates a draft when randomUUID is unavailable", () => {
+  it("creates a draft key without Web Crypto's randomUUID", () => {
     const originalCrypto = globalThis.crypto;
     vi.stubGlobal("crypto", {
       getRandomValues: (bytes: Uint8Array) => bytes.fill(0),
     });
 
     try {
-      expect(createEmptyChannelDraft(0).key).toBe("00000000-0000-4000-8000-000000000000");
+      expect(createEmptyChannelDraft(0).key).toBe("0000000000000000");
     } finally {
       vi.stubGlobal("crypto", originalCrypto);
     }

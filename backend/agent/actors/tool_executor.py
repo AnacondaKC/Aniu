@@ -3,20 +3,27 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Literal, Protocol
 
 from backend.agent.actors.tool_loop import ToolLoopResult, ToolLoopStatus
 from backend.agent.events import AgentEventType
 from backend.agent.json import json_safe
 from backend.agent.kernel.context import AgentContext
-from backend.llm import LLMToolCall, ProviderJsonObject
+from backend.llm import AbortSignal, LLMToolCall, ProviderJsonObject
 
 
 class ToolCallRegistry(Protocol):
     def get(self, name: str) -> object: ...
 
-    async def call(self, name: str, **kwargs: object) -> object: ...
+    async def call_idempotently(
+        self,
+        name: str,
+        *,
+        tool_call_id: str,
+        abort_signal: AbortSignal | None,
+        **kwargs: object,
+    ) -> object: ...
 
 
 def normalize_tool_call(raw_call: object, index: int) -> LLMToolCall:
@@ -72,112 +79,65 @@ def event_type_for_result(result: ToolLoopResult) -> AgentEventType:
     return AgentEventType.TOOL_CALL_FAILED
 
 
-def build_call_result(
-    *,
-    tool_call_id: str,
-    tool_name: str,
-    arguments: ProviderJsonObject,
-    status: ToolLoopStatus,
-    iteration: int,
-    sequence: int,
-    content: object | None = None,
-    details: dict[str, object] | None = None,
-    error: str | None = None,
-) -> ToolLoopResult:
-    return ToolLoopResult(
-        tool_call_id=tool_call_id,
-        tool_name=tool_name,
-        arguments=arguments,
-        status=status,
-        content=content,
-        details=details or {},
-        error=error,
-        iteration=iteration,
-        sequence=sequence,
-    )
-
-
 async def execute_tool_call(
     context: AgentContext,
     registry: ToolCallRegistry | None,
     raw_call: object,
     *,
     normalized_call: LLMToolCall,
+    traced_arguments: ProviderJsonObject,
     iteration: int,
     sequence: int,
 ) -> ToolLoopResult:
     tool_call_id = str(normalized_call.get("id", "")).strip()
+    tool_name = str(normalized_call.get("name", "")).strip()
+    arguments = normalized_call.get("arguments", {})
 
     def result(
         *,
-        tool_name: str,
-        arguments: ProviderJsonObject,
         status: ToolLoopStatus,
+        traced: bool = False,
         content: object | None = None,
         details: dict[str, object] | None = None,
         error: str | None = None,
     ) -> ToolLoopResult:
-        return build_call_result(
+        # Trace arguments arrive already JSON-safe from the caller.
+        if traced:
+            safe_arguments: object = traced_arguments
+        else:
+            safe_arguments = json_safe(arguments)
+        return ToolLoopResult(
             tool_call_id=tool_call_id,
             tool_name=tool_name,
-            arguments=arguments,
+            arguments=safe_arguments if isinstance(safe_arguments, dict) else {},
             status=status,
+            content=content,
+            details=details or {},
+            error=error,
             iteration=iteration,
             sequence=sequence,
-            content=content,
-            details=details,
-            error=error,
         )
 
     if not isinstance(raw_call, dict):
-        return result(
-            tool_name="",
-            arguments={},
-            status="error",
-            error="tool call must be an object",
-        )
-
-    tool_name = str(raw_call.get("name", "")).strip()
-    arguments = raw_call.get("arguments", {})
+        return result(status="error", error="tool call must be an object")
     if not isinstance(arguments, dict):
         return result(
-            tool_name=tool_name,
-            arguments={},
             status="error",
             content=arguments,
             error="arguments must be an object",
         )
-    safe_args = json_safe(arguments)
-    if not isinstance(safe_args, dict):
-        safe_args = {}
     if registry is None:
-        return result(
-            tool_name=tool_name,
-            arguments=safe_args,
-            status="error",
-            error="tool registry is not configured",
-        )
+        return result(status="error", error="tool registry is not configured")
     try:
         tool = registry.get(tool_name)
     except Exception:
         tool = None
     if tool is None:
-        return result(
-            tool_name=tool_name,
-            arguments=safe_args,
-            status="blocked",
-            error="tool is not available",
-        )
-    safe_args = trace_tool_arguments(registry, tool_name, arguments)
+        return result(status="blocked", error="tool is not available")
     if context.tool_authorizer is not None:
-        reason = context.tool_authorizer(tool, arguments)
+        reason = context.tool_authorizer(tool, dict(arguments))
         if reason:
-            return result(
-                tool_name=tool_name,
-                arguments=safe_args,
-                status="blocked",
-                error=reason,
-            )
+            return result(status="blocked", traced=True, error=reason)
 
     def stock_api_details() -> dict[str, object]:
         reader = getattr(registry, "stock_api_call_details", None)
@@ -193,29 +153,16 @@ async def execute_tool_call(
         }
 
     try:
-        call_idempotently = getattr(registry, "call_idempotently", None)
-        if callable(call_idempotently):
-            call_result = await call_idempotently(
-                tool_name,
-                tool_call_id=tool_call_id,
-                abort_signal=context.abort_signal,
-                **arguments,
-            )
-        else:
-            call_with_abort = getattr(registry, "call_with_abort", None)
-            if callable(call_with_abort):
-                call_result = await call_with_abort(
-                    tool_name,
-                    abort_signal=context.abort_signal,
-                    **arguments,
-                )
-            else:
-                call_result = await registry.call(tool_name, **arguments)
+        call_result = await registry.call_idempotently(
+            tool_name,
+            tool_call_id=tool_call_id,
+            abort_signal=context.abort_signal,
+            **arguments,
+        )
     except Exception as exc:
         return result(
-            tool_name=tool_name,
-            arguments=safe_args,
             status="error",
+            traced=True,
             details=stock_api_details(),
             error=str(exc),
         )
@@ -224,17 +171,15 @@ async def execute_tool_call(
         and str(call_result.get("status") or "") == "error"
     ):
         return result(
-            tool_name=tool_name,
-            arguments=safe_args,
             status="error",
+            traced=True,
             content=call_result,
             details=stock_api_details(),
             error=str(call_result.get("error") or "tool returned error"),
         )
     return result(
-        tool_name=tool_name,
-        arguments=safe_args,
         status="ok",
+        traced=True,
         content=call_result,
         details=stock_api_details(),
     )
@@ -242,6 +187,27 @@ async def execute_tool_call(
 
 ToolExecutionMode = Literal["parallel", "sequential"]
 ToolResultCallback = Callable[[ToolLoopResult], Awaitable[None]]
+PreparedToolCall = tuple[object, LLMToolCall, int, ProviderJsonObject]
+UnpreparedToolCall = tuple[object, LLMToolCall, int]
+
+
+def _prepare_call(
+    call: PreparedToolCall | UnpreparedToolCall,
+    registry: ToolCallRegistry | None,
+) -> PreparedToolCall:
+    """Return the call with trace arguments resolved exactly once."""
+
+    raw_call, normalized_call, sequence = call[0], call[1], call[2]
+    traced_arguments = (
+        call[3]
+        if len(call) > 3
+        else trace_tool_arguments(
+            registry,
+            normalized_call["name"],
+            normalized_call.get("arguments", {}),
+        )
+    )
+    return raw_call, normalized_call, sequence, traced_arguments
 
 
 def _tool_execution_mode(
@@ -254,11 +220,7 @@ def _tool_execution_mode(
         tool = registry.get(str(normalized_call.get("name") or ""))
     except Exception:
         return "parallel"
-    resolver = getattr(tool, "execution_mode_for", None)
-    if callable(resolver):
-        mode = resolver(normalized_call.get("arguments", {}))
-    else:
-        mode = getattr(tool, "execution_mode", "parallel")
+    mode = getattr(tool, "execution_mode", "parallel")
     return "sequential" if str(mode) == "sequential" else "parallel"
 
 
@@ -270,7 +232,7 @@ def _aborted_result(
 ) -> ToolLoopResult:
     arguments = normalized_call.get("arguments", {})
     safe_arguments = json_safe(arguments)
-    return build_call_result(
+    return ToolLoopResult(
         tool_call_id=str(normalized_call.get("id") or ""),
         tool_name=str(normalized_call.get("name") or ""),
         arguments=safe_arguments if isinstance(safe_arguments, dict) else {},
@@ -284,7 +246,7 @@ def _aborted_result(
 async def execute_tool_call_batch(
     context: AgentContext,
     registry: ToolCallRegistry | None,
-    calls: list[tuple[object, LLMToolCall, int]],
+    calls: Sequence[PreparedToolCall | UnpreparedToolCall],
     *,
     iteration: int,
     max_concurrency: int,
@@ -292,15 +254,19 @@ async def execute_tool_call_batch(
 ) -> list[ToolLoopResult]:
     """Prepare in source order, execute by policy, return source-ordered results."""
 
+    prepared = [_prepare_call(call, registry) for call in calls]
     sequential = any(
         _tool_execution_mode(registry, normalized_call) == "sequential"
-        for _, normalized_call, _ in calls
+        for _, normalized_call, _, _ in prepared
     )
     semaphore = asyncio.Semaphore(1 if sequential else max(1, max_concurrency))
     result_callback_lock = asyncio.Lock()
 
     async def execute_one(
-        raw_call: object, normalized_call: LLMToolCall, sequence: int
+        raw_call: object,
+        normalized_call: LLMToolCall,
+        sequence: int,
+        traced_arguments: ProviderJsonObject,
     ) -> ToolLoopResult:
         async with semaphore:
             signal = context.abort_signal
@@ -316,6 +282,7 @@ async def execute_tool_call_batch(
                     registry,
                     raw_call,
                     normalized_call=normalized_call,
+                    traced_arguments=traced_arguments,
                     iteration=iteration,
                     sequence=sequence,
                 )
@@ -326,12 +293,19 @@ async def execute_tool_call_batch(
 
     if sequential:
         results: list[ToolLoopResult] = []
-        for raw_call, normalized_call, sequence in calls:
-            results.append(await execute_one(raw_call, normalized_call, sequence))
+        for raw_call, normalized_call, sequence, traced_arguments in prepared:
+            results.append(
+                await execute_one(
+                    raw_call,
+                    normalized_call,
+                    sequence,
+                    traced_arguments,
+                )
+            )
         return results
     return await asyncio.gather(
         *(
-            execute_one(raw_call, normalized_call, sequence)
-            for raw_call, normalized_call, sequence in calls
+            execute_one(raw_call, normalized_call, sequence, traced_arguments)
+            for raw_call, normalized_call, sequence, traced_arguments in prepared
         )
     )

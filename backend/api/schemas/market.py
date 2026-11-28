@@ -30,16 +30,3 @@ class MarketDetailsResponse(ApiModel):
     headlines: list[dict[str, Any]]
     flash_news: list[dict[str, Any]]
     errors: list[MarketResourceErrorResponse]
-
-
-class MarketOverviewResponse(ApiModel):
-    generated_at: datetime
-    indices: list[dict[str, Any]]
-    trends: list[dict[str, Any]]
-    turnover: dict[str, Any]
-    breadth: dict[str, Any] | None = None
-    rankings: dict[str, list[dict[str, Any]]]
-    hotspots: dict[str, list[dict[str, Any]]]
-    headlines: list[dict[str, Any]]
-    flash_news: list[dict[str, Any]]
-    errors: list[MarketResourceErrorResponse]

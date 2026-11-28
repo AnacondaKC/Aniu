@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime
 from enum import StrEnum
+
+from backend.business.shared import utc_now
 
 
 class RunJobStatus(StrEnum):
@@ -24,10 +26,6 @@ ACTIVE_JOB_STATUSES: frozenset[RunJobStatus] = frozenset(
         RunJobStatus.CANCEL_REQUESTED,
     }
 )
-
-
-def utc_now() -> datetime:
-    return datetime.now(tz=UTC)
 
 
 @dataclass(slots=True)

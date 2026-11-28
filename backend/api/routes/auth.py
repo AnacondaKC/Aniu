@@ -14,6 +14,7 @@ from backend.business.auth.service import (
     SESSION_COOKIE,
     SESSION_TTL,
     AuthAppService,
+    ForbiddenError,
     SessionPrincipal,
 )
 from backend.business.auth.token_policy import TOKEN_MAX_LENGTH, TOKEN_MIN_LENGTH
@@ -97,8 +98,6 @@ async def setup_identity(
     auth: Annotated[AuthAppService, Depends(get_auth_app_service)],
 ) -> SessionResponse:
     if not _is_loopback(request):
-        from backend.business.auth.service import ForbiddenError
-
         raise ForbiddenError("identity setup is only allowed on loopback")
     login_result = await auth.setup(payload.token)
     request.state.principal = login_result.principal

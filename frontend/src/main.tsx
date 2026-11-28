@@ -3,7 +3,6 @@ import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import App from "./App";
-import { DirectionProvider } from "./components/direction-provider";
 import { Toaster } from "./components/ui/sonner";
 import { TooltipProvider } from "./components/ui/tooltip";
 import { getAuthSession, subscribeAuthSession } from "./lib/auth-session";
@@ -29,13 +28,11 @@ subscribeAuthSession(() => {
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <DirectionProvider>
-      <TooltipProvider>
-        <QueryClientProvider client={queryClient}>
-          <App />
-          <Toaster richColors />
-        </QueryClientProvider>
-      </TooltipProvider>
-    </DirectionProvider>
+    <TooltipProvider>
+      <QueryClientProvider client={queryClient}>
+        <App />
+        <Toaster richColors />
+      </QueryClientProvider>
+    </TooltipProvider>
   </StrictMode>,
 );

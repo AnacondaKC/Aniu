@@ -102,6 +102,10 @@ def find_rows(value: object, *, depth: int = 0) -> list[JsonRecord] | None:
     return None
 
 
+_SYMBOL_WITH_EXCHANGE = re.compile(r"\d{6}\.(?:sh|sz)")
+_SIX_DIGIT_CODE = re.compile(r"\d{6}")
+
+
 def _canonical_market_symbol(value: str) -> str | None:
     for normalize in (normalize_symbol, normalize_index_symbol):
         try:
@@ -113,12 +117,12 @@ def _canonical_market_symbol(value: str) -> str | None:
 
 def canonical_symbol(value: object, *, market: object | None = None) -> str | None:
     raw = text(value).lower()
-    if re.fullmatch(r"\d{6}\.(?:sh|sz)", raw):
+    if _SYMBOL_WITH_EXCHANGE.fullmatch(raw):
         return _canonical_market_symbol(raw.upper())
     if raw.startswith(("sh", "sz")) and len(raw) == 8:
         code, exchange = raw[2:], raw[:2].upper()
         return _canonical_market_symbol(f"{code}.{exchange}")
-    if not re.fullmatch(r"\d{6}", raw):
+    if not _SIX_DIGIT_CODE.fullmatch(raw):
         return None
     market_text = text(market)
     if market_text in {"1", "SH", "sh"}:
@@ -159,11 +163,16 @@ def clean_text(value: object, maximum: int | None) -> tuple[str, bool]:
     )
 
 
+_SCRIPT_BLOCK = re.compile(r"<script\b[^>]*>[\s\S]*?</script>", re.I)
+_STYLE_BLOCK = re.compile(r"<style\b[^>]*>[\s\S]*?</style>", re.I)
+_HTML_TAG = re.compile(r"<[^>]+")
+
+
 def clean_html(value: object, maximum: int) -> tuple[str, bool]:
     source = str(value)
-    source = re.sub(r"<script\b[^>]*>[\s\S]*?</script>", " ", source, flags=re.I)
-    source = re.sub(r"<style\b[^>]*>[\s\S]*?</style>", " ", source, flags=re.I)
-    source = re.sub(r"<[^>]+>", " ", source)
+    source = _SCRIPT_BLOCK.sub(" ", source)
+    source = _STYLE_BLOCK.sub(" ", source)
+    source = _HTML_TAG.sub(" ", source)
     return clean_text(html.unescape(source), maximum)
 
 

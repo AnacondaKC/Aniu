@@ -53,7 +53,6 @@ class PublicHttpRequest:
     operation: str
     endpoint: str
     url: str
-    parameters: Mapping[str, object]
     headers: Mapping[str, str]
     encoding: str = "utf-8"
     lane: str | None = None

@@ -232,18 +232,7 @@ describe("StageSettingsPage global settings", () => {
       .mockResolvedValueOnce(settings)
       .mockRejectedValueOnce(new Error("reload failed"));
     api.listModelChannels.mockResolvedValue([]);
-    api.updateSettings.mockRejectedValue(
-      new ApiConflictError(
-        "conflict",
-        {},
-        {
-          resource: "app_settings",
-          expectedRevision: 3,
-          actualRevision: 4,
-          requestId: null,
-        },
-      ),
-    );
+    api.updateSettings.mockRejectedValue(new ApiConflictError("conflict", 3, 4));
 
     renderPage();
 

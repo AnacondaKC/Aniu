@@ -10,7 +10,7 @@ import { SkipToMain } from "@/components/skip-to-main";
 import { Button } from "@/components/ui/button";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { useAuth } from "@/features/auth/auth-context";
-import { getPageMeta, settingsNavigationItems } from "@/lib/navigation";
+import { getPageMeta, isRouteActive, settingsNavigationItems } from "@/lib/navigation";
 
 function sidebarStartsOpen() {
   return typeof document === "undefined" || !document.cookie.includes("sidebar_state=false");
@@ -28,8 +28,8 @@ export function AppLayout() {
 
   const isRuns = location.pathname === "/runs";
   const isMemories = location.pathname === "/memories";
-  const isSettings = settingsNavigationItems.some(
-    (item) => location.pathname === item.to || location.pathname.startsWith(`${item.to}/`),
+  const isSettings = settingsNavigationItems.some((item) =>
+    isRouteActive(location.pathname, item.to),
   );
   const defaultFixedMain = isRuns || isMemories || isSettings;
   const scrollableFixedMain = location.pathname === "/" || isMemories;
@@ -48,7 +48,7 @@ export function AppLayout() {
       <SkipToMain />
       <AppSidebar />
       <SidebarInset className={usesFixedMain ? "h-svh min-w-0 overflow-hidden" : "min-w-0"}>
-        <Header fixed>
+        <Header>
           <div className="me-auto flex min-w-0 flex-1 flex-col">
             <p className="truncate text-sm font-medium">{pageMeta.title}</p>
             {pageMeta.description ? (

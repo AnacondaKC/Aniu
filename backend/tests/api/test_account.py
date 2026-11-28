@@ -26,6 +26,9 @@ from backend.tests.api.conftest import authenticate_api_client
 
 
 class FakePortfolioClient:
+    def clear_read_cache(self) -> None:
+        return None
+
     async def get_account_snapshot(self) -> AccountSnapshot:
         return AccountSnapshot(
             total_asset=100000.0,
@@ -80,9 +83,6 @@ class FakeAccountCacheRepo:
         self.state: AccountCacheState | None = None
         self.positions: list[PositionSnapshot] = []
         self.orders: list[PortfolioOrderSnapshot] = []
-
-    async def get_state(self) -> AccountCacheState | None:
-        return self.state
 
     async def get_account_snapshot(self) -> AccountSnapshot | None:
         return None if self.state is None else self.state.to_snapshot()

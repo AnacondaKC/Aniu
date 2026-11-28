@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from backend.business.settings.prompt import utc_now
+from backend.business.shared.clock import utc_now
 from backend.business.shared.trading.value_objects import ensure_positive_int
 
 MARKET_ANALYSIS_TASK_TYPE = "market_analysis"

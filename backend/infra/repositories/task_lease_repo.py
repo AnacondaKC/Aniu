@@ -78,16 +78,6 @@ class TaskLeaseRepository:
         )
         return _updated_one(result)
 
-    async def is_active(self, *, lease_key: str) -> bool:
-        expires_at = await self._session.scalar(
-            select(TaskLeaseModel.lease_expires_at).where(
-                TaskLeaseModel.lease_key == lease_key
-            )
-        )
-        if not isinstance(expires_at, str):
-            return False
-        return expires_at > datetime.now(tz=UTC).isoformat()
-
     async def is_owned(self, *, lease_key: str, owner_id: str) -> bool:
         expires_at = await self._session.scalar(
             select(TaskLeaseModel.lease_expires_at).where(

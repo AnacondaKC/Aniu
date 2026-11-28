@@ -2,10 +2,7 @@
 
 from __future__ import annotations
 
-import asyncio
 import math
-import os
-import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
@@ -18,29 +15,29 @@ from backend.business.account import (
     PortfolioOrderSnapshot,
     PositionSnapshot,
 )
-from backend.business.shared import ServiceConfigurationError, ServiceIntegrationError
-from backend.business.shared.stock_api_source import current_stock_api_source
-from backend.stock_api.models import (
-    StockApiCall,
-    StockApiCallLogger,
-    active_exception_message,
-    emit_stock_api_call_log,
-    json_safe,
-)
+from backend.business.shared import ServiceIntegrationError
+from backend.stock_api.models import StockApiCallLogger
 from backend.stock_api.mx.cache import MxReadCache
-from backend.stock_api.mx.retry import (
-    MxRequestGate,
-    is_mx_daily_quota_message,
-    is_mx_rate_limit_message,
-    mx_http_error_detail,
-    mx_redact_text,
-    mx_retry_delay,
+from backend.stock_api.mx.http import MxHttpTransport
+from backend.stock_api.mx.retry import MxRequestGate
+
+_MX_PORTFOLIO_READ_OPERATIONS = frozenset(
+    {
+        "query_portfolio.balance",
+        "query_portfolio.positions",
+        "query_portfolio.orders",
+    }
 )
 
 
-def _duration_ms(started: float, finished_at: float | None = None) -> int:
-    ended = finished_at if finished_at is not None else time.perf_counter()
-    return max(0, round((ended - started) * 1000))
+def _mx_moni_business_error(response: dict[str, Any], _operation_id: str) -> str | None:
+    """Moni envelopes carry a top-level success flag instead of an error code."""
+
+    if bool(response.get("success")) or str(response.get("code")) in {"0", "200"}:
+        return None
+    return str(
+        response.get("message") or response.get("msg") or "unknown mx-moni error"
+    )
 
 
 def _as_float(value: Any, default: float = 0.0) -> float:
@@ -155,48 +152,50 @@ def _as_currency_float(value: Any, currency_unit: float) -> float:
     return _as_float(value) / currency_unit
 
 
+_DIRECTION_BY_CODE = {
+    "1": "BUY",
+    "2": "SELL",
+    "BUY": "BUY",
+    "SELL": "SELL",
+}
+_ORDER_STATUS_BY_CODE = {
+    "1": "PENDING",
+    "2": "PENDING",
+    "3": "PARTIAL",
+    "4": "FILLED",
+    "5": "PARTIAL_PENDING_CANCEL",
+    "6": "PENDING_CANCEL",
+    "7": "PARTIAL_CANCELLED",
+    "8": "CANCELLED",
+    "9": "REJECTED",
+    "10": "CANCEL_FAILED",
+    "100": "PENDING",
+    "200": "FILLED",
+    "203": "CANCELLED",
+    "204": "CANCELLED",
+    "206": "CANCELLED",
+    "PENDING": "PENDING",
+    "FILLED": "FILLED",
+    "PARTIAL": "PARTIAL",
+    "PARTIAL_PENDING_CANCEL": "PARTIAL_PENDING_CANCEL",
+    "PENDING_CANCEL": "PENDING_CANCEL",
+    "PARTIAL_CANCELLED": "PARTIAL_CANCELLED",
+    "CANCELLED": "CANCELLED",
+    "CANCELED": "CANCELLED",
+    "REJECTED": "REJECTED",
+    "CANCEL_FAILED": "CANCEL_FAILED",
+    "UNKNOWN": "UNKNOWN",
+}
+
+
 def _normalize_direction(value: Any) -> str:
     normalized = str(value).strip().upper()
-    mapping = {
-        "1": "BUY",
-        "2": "SELL",
-        "BUY": "BUY",
-        "SELL": "SELL",
-    }
-    return mapping.get(normalized, normalized or "UNKNOWN")
+    return _DIRECTION_BY_CODE.get(normalized, normalized or "UNKNOWN")
 
 
 def _normalize_order_status(value: Any) -> str:
     normalized = str(value).strip().upper()
-    mapping = {
-        "1": "PENDING",
-        "2": "PENDING",
-        "3": "PARTIAL",
-        "4": "FILLED",
-        "5": "PARTIAL_PENDING_CANCEL",
-        "6": "PENDING_CANCEL",
-        "7": "PARTIAL_CANCELLED",
-        "8": "CANCELLED",
-        "9": "REJECTED",
-        "10": "CANCEL_FAILED",
-        "100": "PENDING",
-        "200": "FILLED",
-        "203": "CANCELLED",
-        "204": "CANCELLED",
-        "206": "CANCELLED",
-        "PENDING": "PENDING",
-        "FILLED": "FILLED",
-        "PARTIAL": "PARTIAL",
-        "PARTIAL_PENDING_CANCEL": "PARTIAL_PENDING_CANCEL",
-        "PENDING_CANCEL": "PENDING_CANCEL",
-        "PARTIAL_CANCELLED": "PARTIAL_CANCELLED",
-        "CANCELLED": "CANCELLED",
-        "CANCELED": "CANCELLED",
-        "REJECTED": "REJECTED",
-        "CANCEL_FAILED": "CANCEL_FAILED",
-        "UNKNOWN": "UNKNOWN",
-    }
-    return mapping.get(normalized, "UNKNOWN")
+    return _ORDER_STATUS_BY_CODE.get(normalized, "UNKNOWN")
 
 
 def _normalize_order_price(row: dict[str, Any]) -> float | None:
@@ -231,40 +230,33 @@ class MxMoniClient:
     rate_limit_backoff: float = 0.5
     request_gate: MxRequestGate | None = None
     read_cache: MxReadCache = field(default_factory=MxReadCache)
-    _client: httpx.AsyncClient | None = field(init=False, default=None)
-    _owns_client: bool = field(init=False, default=False)
-    _request_gate: MxRequestGate = field(init=False, repr=False)
+    _transport: MxHttpTransport = field(init=False, repr=False)
     _cache_api_key: str | None = field(init=False, default=None, repr=False)
     _cache_api_key_initialized: bool = field(init=False, default=False, repr=False)
 
     def __post_init__(self) -> None:
-        self.api_key = self.api_key or os.environ.get("MX_APIKEY")
-        self.base_url = self.base_url or os.environ.get(
-            "MX_API_URL",
-            "https://mkapi2.dfcfs.com/finskillshub",
+        self._transport = MxHttpTransport(
+            api_key=self.api_key,
+            api_key_resolver=self.api_key_resolver,
+            base_url=self.base_url,
+            timeout=self.timeout,
+            http_client=self.http_client,
+            transport=self.transport,
+            call_logger=self.call_logger,
+            request_interval=self.request_interval,
+            rate_limit_retries=self.rate_limit_retries,
+            rate_limit_backoff=self.rate_limit_backoff,
+            request_gate=self.request_gate,
         )
-        self._client = self.http_client
-        self._owns_client = False
-        self._request_gate = self.request_gate or MxRequestGate(
-            min_interval=max(0.0, self.request_interval)
-        )
+        self.api_key = self._transport.api_key
+        self.base_url = self._transport.base_url
 
-    def _ensure_client(self) -> httpx.AsyncClient:
-        if self.base_url is None:
-            raise ServiceConfigurationError("MX_API_URL is not configured")
-        if self._client is None:
-            self._client = httpx.AsyncClient(
-                timeout=self.timeout,
-                transport=self.transport,
-            )
-            self._owns_client = True
-        return self._client
+    @property
+    def _client(self) -> httpx.AsyncClient | None:
+        return self._transport._client
 
     async def aclose(self) -> None:
-        if self._client is not None and self._owns_client:
-            await self._client.aclose()
-            self._client = None
-            self._owns_client = False
+        await self._transport.aclose()
 
     def clear_read_cache(self) -> None:
         self.read_cache.clear()
@@ -351,6 +343,15 @@ class MxMoniClient:
         positions: list[PositionSnapshot] = []
         for row in rows:
             day_profit_value = _pick(row, "dayProfit")
+            available_value = _pick(
+                row,
+                "availableQuantity",
+                "availableQty",
+                "sellableQuantity",
+                "enableAmount",
+                "enableQty",
+                "availableStockQty",
+            )
             positions.append(
                 PositionSnapshot(
                     symbol=str(_pick(row, "stockCode", "code", "secCode")),
@@ -418,27 +419,8 @@ class MxMoniClient:
                         else None
                     ),
                     available_quantity=(
-                        _as_int(
-                            _pick(
-                                row,
-                                "availableQuantity",
-                                "availableQty",
-                                "sellableQuantity",
-                                "enableAmount",
-                                "enableQty",
-                                "availableStockQty",
-                            )
-                        )
-                        if _pick(
-                            row,
-                            "availableQuantity",
-                            "availableQty",
-                            "sellableQuantity",
-                            "enableAmount",
-                            "enableQty",
-                            "availableStockQty",
-                        )
-                        not in {None, "", "--"}
+                        _as_int(available_value)
+                        if available_value not in {None, "", "--"}
                         else None
                     ),
                 )
@@ -523,232 +505,15 @@ class MxMoniClient:
         self._cache_api_key_initialized = True
 
     async def _resolve_api_key(self) -> str | None:
-        if self.api_key_resolver is not None:
-            resolved = await self.api_key_resolver()
-            return resolved.strip() if resolved and resolved.strip() else None
-        return self.api_key.strip() if self.api_key and self.api_key.strip() else None
+        return await self._transport._resolve_api_key()
 
     async def _post(self, endpoint: str, body: dict[str, object]) -> Any:
-        operation_id = _MX_MONI_OPERATION_BY_ENDPOINT.get(endpoint, endpoint)
-        started = time.perf_counter()
-        status = "failed"
-        status_code: int | None = None
-        response_size_bytes: int | None = None
-        response_characters: int | None = None
-        error_message: str | None = None
-        api_key: str | None = None
-        retry_count = 0
-        attempt_started = False
-        try:
-            api_key = await self._resolve_api_key()
-            self._set_cache_api_key(api_key)
-            if not api_key:
-                raise ServiceConfigurationError("MX_APIKEY is not configured")
-            if self.base_url is None:
-                raise ServiceConfigurationError("MX_API_URL is not configured")
-
-            headers = {"apikey": api_key, "Content-Type": "application/json"}
-            request_url = f"{self.base_url.rstrip('/')}{endpoint}"
-            while True:
-                started = time.perf_counter()
-                status = "failed"
-                status_code = None
-                response_size_bytes = None
-                response_characters = None
-                error_message = None
-                attempt_finished_at: float | None = None
-                retry_after: str | None = None
-                attempt_started = True
-                try:
-                    should_retry = False
-                    retry_delay_seconds = 0.0
-                    async with self._request_gate:
-                        response = await self._ensure_client().post(
-                            request_url, json=body, headers=headers
-                        )
-                        status_code = response.status_code
-                        response_size_bytes = len(response.content)
-                        response_characters = len(response.text)
-                        if response.status_code == 429:
-                            detail = mx_http_error_detail(
-                                response.text,
-                                api_key=api_key,
-                            )
-                            if (
-                                retry_count < self.rate_limit_retries
-                                and not is_mx_daily_quota_message(response.text)
-                            ):
-                                retry_count += 1
-                                retry_after = response.headers.get("Retry-After")
-                                error_message = (
-                                    f"mx-moni request failed with HTTP 429: {detail}"
-                                    if detail
-                                    else "mx-moni request failed with HTTP 429"
-                                )
-                                attempt_finished_at = time.perf_counter()
-                                retry_delay_seconds = mx_retry_delay(
-                                    retry_count,
-                                    base_delay=self.rate_limit_backoff,
-                                    retry_after=retry_after,
-                                )
-                                self._request_gate.defer(retry_delay_seconds)
-                                should_retry = True
-                            else:
-                                suffix = f": {detail}" if detail else ""
-                                error = ServiceIntegrationError(
-                                    f"mx-moni request failed with HTTP 429{suffix}",
-                                    status_code=429,
-                                )
-                                setattr(
-                                    error,
-                                    "retry_after",
-                                    response.headers.get("Retry-After"),
-                                )
-                                raise error
-                        else:
-                            response.raise_for_status()
-                            result = response.json()
-                            if not isinstance(result, dict):
-                                raise ServiceIntegrationError(
-                                    "mx-moni response root must be an object"
-                                )
-                            success = bool(result.get("success")) or str(
-                                result.get("code")
-                            ) in {"0", "200"}
-                            if not success:
-                                message = str(
-                                    result.get("message")
-                                    or result.get("msg")
-                                    or "unknown mx-moni error"
-                                )
-                                safe_message = mx_redact_text(
-                                    message,
-                                    api_key=api_key,
-                                )
-                                if (
-                                    is_mx_rate_limit_message(message)
-                                    and retry_count < self.rate_limit_retries
-                                ):
-                                    retry_count += 1
-                                    retry_after = response.headers.get("Retry-After")
-                                    error_message = (
-                                        f"mx-moni request failed: {safe_message}"
-                                    )
-                                    attempt_finished_at = time.perf_counter()
-                                    retry_delay_seconds = mx_retry_delay(
-                                        retry_count,
-                                        base_delay=self.rate_limit_backoff,
-                                        retry_after=retry_after,
-                                    )
-                                    self._request_gate.defer(retry_delay_seconds)
-                                    should_retry = True
-                                else:
-                                    raise ServiceIntegrationError(
-                                        f"mx-moni request failed: {safe_message}"
-                                    )
-                            else:
-                                status = "success"
-                                return result.get("data")
-                    if should_retry:
-                        await asyncio.sleep(retry_delay_seconds)
-                        continue
-                except (httpx.HTTPError, ValueError) as exc:
-                    error_message = str(exc)
-                    raise ServiceIntegrationError(
-                        f"mx-moni request failed: {exc}"
-                    ) from exc
-                except Exception as exc:
-                    error_message = str(exc)
-                    raise
-                finally:
-                    active_error_message = active_exception_message()
-                    if (
-                        error_message is None
-                        or active_error_message == "request cancelled"
-                    ):
-                        error_message = active_error_message
-                    await self._log_call(
-                        operation_id=operation_id,
-                        endpoint=endpoint,
-                        body=body,
-                        started=started,
-                        status=status,
-                        status_code=status_code,
-                        response_size_bytes=response_size_bytes,
-                        response_characters=response_characters,
-                        error_message=error_message,
-                        finished_at=attempt_finished_at,
-                    )
-        finally:
-            if not attempt_started:
-                if error_message is None:
-                    error_message = active_exception_message()
-                await self._log_call(
-                    operation_id=operation_id,
-                    endpoint=endpoint,
-                    body=body,
-                    started=started,
-                    status=status,
-                    status_code=status_code,
-                    response_size_bytes=response_size_bytes,
-                    response_characters=response_characters,
-                    error_message=error_message,
-                    finished_at=None,
-                )
-
-    async def _log_call(
-        self,
-        *,
-        operation_id: str,
-        endpoint: str,
-        body: dict[str, object],
-        started: float,
-        status: str,
-        status_code: int | None,
-        response_size_bytes: int | None,
-        response_characters: int | None,
-        error_message: str | None,
-        finished_at: float | None,
-    ) -> None:
-        await emit_stock_api_call_log(
-            self.call_logger,
-            StockApiCall(
-                provider="mx",
-                operation_id=operation_id,
-                interface_name=_MX_MONI_INTERFACE_NAME_BY_OPERATION.get(
-                    operation_id, endpoint
-                ),
-                interface_identifier=_MX_MONI_INTERFACE_IDENTIFIER_BY_OPERATION.get(
-                    operation_id, operation_id
-                ),
-                endpoint=endpoint,
-                method="POST",
-                parameters=json_safe(body),
-                status=status,
-                status_code=status_code,
-                duration_ms=_duration_ms(started, finished_at),
-                response_size_bytes=response_size_bytes,
-                response_characters=response_characters,
-                error_message=error_message,
-                source=current_stock_api_source(),
-            ),
+        envelope = await self._transport.post_envelope(
+            endpoint,
+            body,
+            label="mx-moni",
+            business_error=_mx_moni_business_error,
+            retryable_operations=_MX_PORTFOLIO_READ_OPERATIONS,
+            on_api_key=self._set_cache_api_key,
         )
-
-
-_MX_MONI_OPERATION_BY_ENDPOINT = {
-    "/api/claw/mockTrading/balance": "query_portfolio.balance",
-    "/api/claw/mockTrading/positions": "query_portfolio.positions",
-    "/api/claw/mockTrading/orders": "query_portfolio.orders",
-}
-
-_MX_MONI_INTERFACE_NAME_BY_OPERATION = {
-    "query_portfolio.balance": "模拟交易",
-    "query_portfolio.positions": "模拟交易",
-    "query_portfolio.orders": "模拟交易",
-}
-
-_MX_MONI_INTERFACE_IDENTIFIER_BY_OPERATION = {
-    "query_portfolio.balance": "模拟交易 · 账户资金",
-    "query_portfolio.positions": "模拟交易 · 持仓明细",
-    "query_portfolio.orders": "模拟交易 · 委托查询",
-}
+        return envelope.get("data")

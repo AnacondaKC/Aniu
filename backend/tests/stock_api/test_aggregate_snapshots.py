@@ -275,7 +275,7 @@ async def test_market_snapshot_cancels_inflight_public_requests() -> None:
     )
 
     await public.started.wait()
-    abort_signal.abort("test cancellation")
+    abort_signal.abort()
 
     with pytest.raises(RunAbortError, match="strategy run aborted"):
         await task

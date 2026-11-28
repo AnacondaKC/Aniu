@@ -82,11 +82,10 @@ async def update_settings(
     if "prompt_profile" in fields:
         fields["prompt_profile"] = prompt_profile_payload(payload.prompt_profile)
     updated = await service.update_settings(UpdateSettingsCommand(**fields))
-    if "dream_schedule_time" in fields:
-        job_runner = getattr(runtime, "job_runner", None)
-        sync_dream_job = getattr(job_runner, "sync_memory_dream_job", None)
-        if callable(sync_dream_job):
-            await sync_dream_job(updated.dream_schedule_time)
+    if "mx_api_key" in fields:
+        runtime.invalidate_mx_api_key()
+    if "dream_schedule_time" in fields and runtime.job_runner is not None:
+        await runtime.job_runner.sync_memory_dream_job(updated.dream_schedule_time)
     return updated
 
 

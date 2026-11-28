@@ -13,17 +13,7 @@ import {
   SidebarMenuItem,
   useSidebar,
 } from "@/components/ui/sidebar";
-import { navigationGroups } from "@/lib/navigation";
-
-function isRouteActive(pathname: string, target: string) {
-  const url = new URL(target, "https://aniu.local");
-
-  if (url.pathname === "/") {
-    return pathname === "/";
-  }
-
-  return pathname === url.pathname || pathname.startsWith(`${url.pathname}/`);
-}
+import { isRouteActive, navigationGroups } from "@/lib/navigation";
 
 export function AppSidebar() {
   const location = useLocation();

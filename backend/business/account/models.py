@@ -3,18 +3,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import date, datetime
 
+from backend.business.shared.clock import utc_now
 from backend.business.shared.trading.value_objects import (
     ensure_non_empty_str,
     validate_symbol,
 )
-
-
-def utc_now() -> datetime:
-    """Return the current UTC time."""
-
-    return datetime.now(tz=UTC)
 
 
 @dataclass(frozen=True, slots=True)

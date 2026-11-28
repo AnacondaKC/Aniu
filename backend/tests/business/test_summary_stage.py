@@ -21,10 +21,6 @@ class RecordingRunner:
         self.response = response
         self.prompts: list[str] = []
 
-    async def prepare_prompt(self, message: str, **kwargs: object) -> str:
-        del kwargs
-        return message
-
     async def prompt(
         self, message: str, *, abort_signal: object | None = None
     ) -> AgentStageResult:

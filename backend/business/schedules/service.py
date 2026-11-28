@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
-
 from backend.business.schedules import ALLOWED_TASK_TYPES, StrategySchedule
 from backend.business.schedules.commands import (
     CreateScheduleCommand,
@@ -15,6 +13,7 @@ from backend.business.shared import (
     CommitterPort,
     ConfigurationConflictError,
     ScheduleNotFoundError,
+    utc_now,
 )
 
 
@@ -109,7 +108,7 @@ class ScheduleAppService:
             schedule.sync_error = None
         except Exception as exc:  # noqa: BLE001 - synchronization state is user-visible
             schedule.sync_error = str(exc)
-        schedule.updated_at = datetime.now(tz=UTC)
+        schedule.updated_at = utc_now()
         stored = await self._schedule_repo.save_sync_state_if_revision(schedule)
         await self._commit()
         return stored or schedule

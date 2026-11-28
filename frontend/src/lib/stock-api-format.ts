@@ -1,4 +1,5 @@
-import type { StockApiLogToolSource, StockApiProvider } from "@/lib/api-types";
+import type { StockApiProvider, TraceToolSource } from "@/lib/api-types";
+import { isRecord } from "@/lib/utils";
 
 const stockApiProviderLabels: Record<StockApiProvider, string> = {
   mx: "妙想接口",
@@ -7,10 +8,11 @@ const stockApiProviderLabels: Record<StockApiProvider, string> = {
   sina: "新浪财经",
 };
 
-const stockApiToolSourceLabels: Record<StockApiLogToolSource, string> = {
+const toolSourceLabels: Record<TraceToolSource, string> = {
   public: "公开数据",
   aggregate: "聚合研判",
   mx: "妙想接口",
+  internal: "系统",
 };
 
 const parameterKeyLabels: Record<string, string> = {
@@ -85,17 +87,13 @@ const parameterValueLabels: Record<string, Record<string, string>> = {
     index: "指数",
   },
   data_source: {
-    public: "公开数据",
-    mx: "妙想接口",
+    public: toolSourceLabel("public"),
+    mx: toolSourceLabel("mx"),
   },
 };
 
 function formatParameterKey(key: string) {
   return parameterKeyLabels[key] ?? "参数";
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function formatParameterValue(value: unknown, key?: string): string {
@@ -121,8 +119,9 @@ export function formatStockApiProvider(provider: StockApiProvider) {
   return stockApiProviderLabels[provider];
 }
 
-export function formatStockApiToolSource(source: StockApiLogToolSource) {
-  return stockApiToolSourceLabels[source];
+/** Chinese label for a tool source; unknown sources fall back to their raw value. */
+export function toolSourceLabel(source: string) {
+  return source in toolSourceLabels ? toolSourceLabels[source as TraceToolSource] : source;
 }
 
 export function formatStockApiParameters(value: unknown, maximumLength = 180) {

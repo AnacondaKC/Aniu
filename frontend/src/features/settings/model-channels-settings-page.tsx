@@ -3,9 +3,12 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
 import { QueryErrorState, QueryLoadingState } from "@/components/query-state";
+import { StaleDataNotice } from "@/components/stale-data-notice";
 import { ConfigurationConflictDialog } from "@/features/settings/components/configuration-conflict-dialog";
 import { ConfigurationReloadNotice } from "@/features/settings/components/configuration-reload-notice";
 import { ModelSettingsCard } from "@/features/settings/model-channels";
+import { modelChannelKeys } from "@/features/settings/query-keys";
+import { useConfigurationConflict } from "@/features/settings/use-configuration-conflict";
 import {
   clearModelChannelApiKey,
   createModelChannel,
@@ -22,15 +25,12 @@ import type {
 } from "@/lib/api-types";
 import { requireRevision } from "@/lib/configuration-revision";
 import { getErrorMessage } from "@/lib/format";
-import { isApiConflictError, type ApiConflictError } from "@/lib/openapi-client";
 
-const MODEL_CHANNELS_QUERY_KEY = ["modelChannels"] as const;
+const MODEL_CHANNELS_QUERY_KEY = modelChannelKeys.all;
 
 /** Manage model providers and the model pool available to every pipeline stage. */
 export function ModelChannelsSettingsPage() {
   const queryClient = useQueryClient();
-  const [conflict, setConflict] = useState<ApiConflictError | null>(null);
-  const [needsReload, setNeedsReload] = useState(false);
   const [channelReloadKey, setChannelReloadKey] = useState(0);
   const channelsQuery = useQuery({
     queryKey: MODEL_CHANNELS_QUERY_KEY,
@@ -38,15 +38,11 @@ export function ModelChannelsSettingsPage() {
   });
   const channels = channelsQuery.data ?? [];
   const channelsReady = channelsQuery.isSuccess && channelsQuery.data !== undefined;
-
-  const reportWriteError = (error: unknown) => {
-    if (isApiConflictError(error)) {
-      setConflict(error);
-      setNeedsReload(true);
-      return;
-    }
-    toast.error(getErrorMessage(error));
-  };
+  const { conflict, needsReload, reportWriteError, reloadServerConfiguration, dismissConflict } =
+    useConfigurationConflict({
+      refetch: () => channelsQuery.refetch(),
+      onReloaded: () => setChannelReloadKey((value) => value + 1),
+    });
 
   const modelChannelDeleteMutation = useMutation({
     mutationFn: ({ channelId, revision }: { channelId: number; revision: number }) =>
@@ -72,13 +68,6 @@ export function ModelChannelsSettingsPage() {
   });
 
   const refreshChannels = () => channelsQuery.refetch();
-  const reloadServerConfiguration = async () => {
-    const result = await refreshChannels();
-    if (result.isError || result.data === undefined) return;
-    setNeedsReload(false);
-    setChannelReloadKey((value) => value + 1);
-    setConflict(null);
-  };
 
   const saveModelChannel = async (
     channelId: number | null,
@@ -136,12 +125,7 @@ export function ModelChannelsSettingsPage() {
   return (
     <div className="flex flex-col gap-6">
       {channelsQuery.error ? (
-        <div
-          role="alert"
-          className="rounded-md border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-800"
-        >
-          正在显示上次成功加载的模型渠道；后台刷新失败：{getErrorMessage(channelsQuery.error)}
-        </div>
+        <StaleDataNotice resource="模型渠道" error={channelsQuery.error} />
       ) : null}
       <ModelSettingsCard
         key={channelReloadKey}
@@ -184,7 +168,7 @@ export function ModelChannelsSettingsPage() {
       />
       <ConfigurationConflictDialog
         conflict={conflict}
-        onKeepLocal={() => setConflict(null)}
+        onKeepLocal={dismissConflict}
         onReload={reloadServerConfiguration}
       />
     </div>

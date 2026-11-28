@@ -1,18 +1,13 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import {
-  ChevronLeftIcon,
-  ChevronRightIcon,
-  LayersIcon,
-  ListTreeIcon,
-  RefreshCwIcon,
-  WrenchIcon,
-} from "lucide-react";
+import { LayersIcon, ListTreeIcon, RefreshCwIcon, WrenchIcon } from "lucide-react";
 
+import { PaginationFooter } from "@/components/pagination-footer";
+import { SettingsTabShell } from "@/features/settings/components/settings-tab-shell";
 import { QueryErrorState, QueryLoadingState } from "@/components/query-state";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { CardContent } from "@/components/ui/card";
 import {
   Table,
   TableBody,
@@ -38,7 +33,7 @@ import type {
 import {
   formatStockApiParameters,
   formatStockApiProvider,
-  formatStockApiToolSource,
+  toolSourceLabel,
 } from "@/lib/stock-api-format";
 import { cn } from "@/lib/utils";
 
@@ -77,11 +72,13 @@ const stockApiLogToolSources = [
   "mx",
 ] as const satisfies readonly StockApiLogToolSource[];
 
+const TIMESTAMP_FORMATTER = new Intl.DateTimeFormat("zh-CN", {
+  dateStyle: "short",
+  timeStyle: "medium",
+});
+
 function formatTimestamp(value: string) {
-  return new Intl.DateTimeFormat("zh-CN", {
-    dateStyle: "short",
-    timeStyle: "medium",
-  }).format(new Date(value));
+  return TIMESTAMP_FORMATTER.format(new Date(value));
 }
 
 function StockApiDirectory({ settings }: { settings: StockApiSettings }) {
@@ -225,7 +222,7 @@ function StockApiToolSourceBadge({ source }: { source: StockApiLogToolSource }) 
       variant="outline"
       className={cn("h-5 rounded-sm px-1.5 text-[11px] font-medium", sourceClass[source])}
     >
-      {formatStockApiToolSource(source)}
+      {toolSourceLabel(source)}
     </Badge>
   );
 }
@@ -271,7 +268,7 @@ function StockApiLogsPanel() {
               <SelectItem value="all">全部工具</SelectItem>
               {stockApiLogToolSources.map((item) => (
                 <SelectItem key={item} value={item}>
-                  {formatStockApiToolSource(item)}
+                  {toolSourceLabel(item)}
                 </SelectItem>
               ))}
             </SelectContent>
@@ -311,79 +308,60 @@ function StockApiLogsPanel() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {logs.items.map((item) => (
-                  <TableRow key={item.id} className="h-[53.333px]">
-                    <TableCell className="py-1 text-center tabular-nums">
-                      {formatTimestamp(item.created_at)}
-                    </TableCell>
-                    <TableCell className="py-1 text-center">
-                      <StockApiToolSourceBadge source={item.tool_source} />
-                    </TableCell>
-                    <TableCell className="py-1 text-center">{item.tool_name}</TableCell>
-                    <TableCell
-                      className="max-w-[22rem] truncate py-1 text-center"
-                      title={formatStockApiParameters(item.parameters)}
-                    >
-                      {formatStockApiParameters(item.parameters)}
-                    </TableCell>
-                    <TableCell className="py-1 text-center">
-                      <Badge
-                        variant="outline"
-                        className={cn(
-                          "h-5 rounded-sm px-1.5 text-[11px] font-medium",
-                          item.status === "success"
-                            ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-700"
-                            : "border-destructive/25 bg-destructive/10 text-destructive",
-                        )}
+                {logs.items.map((item) => {
+                  const parameters = formatStockApiParameters(item.parameters);
+                  return (
+                    <TableRow key={item.id} className="h-[53.333px]">
+                      <TableCell className="py-1 text-center tabular-nums">
+                        {formatTimestamp(item.created_at)}
+                      </TableCell>
+                      <TableCell className="py-1 text-center">
+                        <StockApiToolSourceBadge source={item.tool_source} />
+                      </TableCell>
+                      <TableCell className="py-1 text-center">{item.tool_name}</TableCell>
+                      <TableCell
+                        className="max-w-[22rem] truncate py-1 text-center"
+                        title={parameters}
                       >
-                        {item.status === "success" ? "成功" : "失败"}
-                      </Badge>
-                    </TableCell>
-                    <TableCell className="py-1 text-center tabular-nums">
-                      {item.response_characters === null
-                        ? "-"
-                        : item.response_characters.toLocaleString("zh-CN")}
-                    </TableCell>
-                    <TableCell className="py-1 text-center tabular-nums">
-                      {item.duration_ms} ms
-                    </TableCell>
-                  </TableRow>
-                ))}
+                        {parameters}
+                      </TableCell>
+                      <TableCell className="py-1 text-center">
+                        <Badge
+                          variant="outline"
+                          className={cn(
+                            "h-5 rounded-sm px-1.5 text-[11px] font-medium",
+                            item.status === "success"
+                              ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-700"
+                              : "border-destructive/25 bg-destructive/10 text-destructive",
+                          )}
+                        >
+                          {item.status === "success" ? "成功" : "失败"}
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="py-1 text-center tabular-nums">
+                        {item.response_characters === null
+                          ? "-"
+                          : item.response_characters.toLocaleString("zh-CN")}
+                      </TableCell>
+                      <TableCell className="py-1 text-center tabular-nums">
+                        {item.duration_ms} ms
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
               </TableBody>
             </Table>
             {logs.items.length === 0 ? (
               <p className="text-muted-foreground px-3 py-8 text-center text-sm">暂无调用记录</p>
             ) : null}
           </div>
-          <div className="border-border/60 flex items-center justify-between border-t px-3 py-2">
-            <p className="text-muted-foreground text-xs tabular-nums">
-              第 {page.toLocaleString("zh-CN")} / {totalPages.toLocaleString("zh-CN")} 页
-            </p>
-            <div className="flex items-center gap-1">
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                title="上一页"
-                aria-label="上一页"
-                disabled={page <= 1 || logsQuery.isFetching}
-                onClick={() => setPage((value) => Math.max(1, value - 1))}
-              >
-                <ChevronLeftIcon className="size-4" />
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                title="下一页"
-                aria-label="下一页"
-                disabled={page >= totalPages || logsQuery.isFetching}
-                onClick={() => setPage((value) => Math.min(totalPages, value + 1))}
-              >
-                <ChevronRightIcon className="size-4" />
-              </Button>
-            </div>
-          </div>
+          <PaginationFooter
+            page={page}
+            totalPages={totalPages}
+            onPageChange={setPage}
+            disabled={logsQuery.isFetching}
+            className="px-3"
+          />
         </>
       ) : (
         <div className="text-muted-foreground py-8 text-center text-sm">正在加载调用日志…</div>
@@ -416,70 +394,28 @@ export function StockApiSettingsPage() {
 
   const activeNavigationItem =
     stockApiNavigationItems.find((item) => item.id === activeTab) ?? stockApiNavigationItems[0];
-  const ActiveNavigationIcon = activeNavigationItem.icon;
 
   return (
-    <section className="h-full min-h-0 overflow-hidden" aria-label="工具管理内容">
-      <div className="grid h-full min-h-0 gap-4 xl:grid-cols-[11rem_minmax(0,1fr)] xl:gap-12">
-        <aside className="top-0 h-fit xl:sticky">
-          <nav className="space-y-1 p-1" aria-label="工具管理导航" role="tablist">
-            {stockApiNavigationItems.map((item) => {
-              const Icon = item.icon;
-              const selected = item.id === activeTab;
-              return (
-                <Button
-                  key={item.id}
-                  id={`stock-api-tab-${item.id}`}
-                  type="button"
-                  role="tab"
-                  aria-selected={selected}
-                  aria-controls="stock-api-settings-panel"
-                  variant="ghost"
-                  className={cn(
-                    "text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground active:bg-sidebar-accent active:text-sidebar-accent-foreground h-9 w-full justify-start gap-2 rounded-md px-3",
-                    selected && "bg-sidebar-accent text-sidebar-accent-foreground",
-                  )}
-                  onClick={() => setActiveTab(item.id)}
-                >
-                  <Icon className="size-4 shrink-0" />
-                  <span>{item.label}</span>
-                </Button>
-              );
-            })}
-          </nav>
-        </aside>
-
-        <Card
-          id="stock-api-settings-panel"
-          role="tabpanel"
-          aria-labelledby={`stock-api-tab-${activeTab}`}
-          className="h-full min-h-0 gap-2 overflow-hidden py-4"
-        >
-          <CardHeader className="bg-background flex-none !gap-1.5 border-b !pb-1">
-            <div className="flex items-start gap-3">
-              <div key={activeTab} className="text-primary pt-0.5">
-                <ActiveNavigationIcon className="size-5" />
-              </div>
-              <div key={`${activeTab}-text`} className="min-w-0">
-                <CardTitle>{activeNavigationItem.label}</CardTitle>
-                <CardDescription className="mt-1">
-                  {activeNavigationItem.description}
-                </CardDescription>
-              </div>
-            </div>
-          </CardHeader>
-
-          <CardContent key={activeTab} className="min-h-0 flex-1 overflow-y-auto pt-2 pb-6">
-            {activeTab === "directory" ? (
-              <StockApiDirectory settings={settings} />
-            ) : activeTab === "system" ? (
-              <SystemToolsPanel />
-            ) : (
-              <StockApiLogsPanel />
-            )}
-          </CardContent>
-        </Card>
-      </div>
-    </section>
+    <SettingsTabShell
+      sectionLabel="工具管理内容"
+      navLabel="工具管理导航"
+      idPrefix="stock-api"
+      panelId="stock-api-settings-panel"
+      tabs={stockApiNavigationItems}
+      activeTab={activeTab}
+      onTabSelect={(id) => setActiveTab(id as StockApiTabId)}
+      title={activeNavigationItem.label}
+      description={activeNavigationItem.description}
+    >
+      <CardContent key={activeTab} className="min-h-0 flex-1 overflow-y-auto pt-2 pb-6">
+        {activeTab === "directory" ? (
+          <StockApiDirectory settings={settings} />
+        ) : activeTab === "system" ? (
+          <SystemToolsPanel />
+        ) : (
+          <StockApiLogsPanel />
+        )}
+      </CardContent>
+    </SettingsTabShell>
   );
 }

@@ -814,107 +814,6 @@
         "title": "MarketIndicesResponse",
         "type": "object"
       },
-      "MarketOverviewResponse": {
-        "additionalProperties": false,
-        "properties": {
-          "breadth": {
-            "anyOf": [
-              {
-                "additionalProperties": true,
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Breadth"
-          },
-          "errors": {
-            "items": {
-              "$ref": "#/components/schemas/MarketResourceErrorResponse"
-            },
-            "title": "Errors",
-            "type": "array"
-          },
-          "flash_news": {
-            "items": {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            "title": "Flash News",
-            "type": "array"
-          },
-          "generated_at": {
-            "format": "date-time",
-            "title": "Generated At",
-            "type": "string"
-          },
-          "headlines": {
-            "items": {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            "title": "Headlines",
-            "type": "array"
-          },
-          "hotspots": {
-            "additionalProperties": {
-              "items": {
-                "additionalProperties": true,
-                "type": "object"
-              },
-              "type": "array"
-            },
-            "title": "Hotspots",
-            "type": "object"
-          },
-          "indices": {
-            "items": {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            "title": "Indices",
-            "type": "array"
-          },
-          "rankings": {
-            "additionalProperties": {
-              "items": {
-                "additionalProperties": true,
-                "type": "object"
-              },
-              "type": "array"
-            },
-            "title": "Rankings",
-            "type": "object"
-          },
-          "trends": {
-            "items": {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            "title": "Trends",
-            "type": "array"
-          },
-          "turnover": {
-            "additionalProperties": true,
-            "title": "Turnover",
-            "type": "object"
-          }
-        },
-        "required": [
-          "generated_at",
-          "indices",
-          "trends",
-          "turnover",
-          "rankings",
-          "hotspots",
-          "headlines",
-          "flash_news",
-          "errors"
-        ],
-        "title": "MarketOverviewResponse",
-        "type": "object"
-      },
       "MarketResourceErrorResponse": {
         "additionalProperties": false,
         "properties": {
@@ -3515,7 +3414,7 @@
   "info": {
     "description": "基于股票交易的可进化智能体系统",
     "title": "Aniu",
-    "version": "1.0.3"
+    "version": "1.0.4"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -3950,82 +3849,6 @@
         "summary": "Setup Identity",
         "tags": [
           "Auth"
-        ]
-      }
-    },
-    "/api/aniu/market/overview": {
-      "get": {
-        "operationId": "get_market_overview_api_aniu_market_overview_get",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/MarketOverviewResponse"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Authentication required"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Request forbidden"
-          },
-          "429": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Request rate limited"
-          },
-          "502": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Upstream integration failed"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Service unavailable"
-          }
-        },
-        "security": [
-          {
-            "AniuSessionCookie": []
-          }
-        ],
-        "summary": "Get Market Overview",
-        "tags": [
-          "Market"
         ]
       }
     },

@@ -130,8 +130,10 @@ class MemoryReadTool:
         keywords = str(kwargs.get("keywords") or "")
         try:
             async with self.session_factory() as session:
-                await MemoryService(MemoryRepository(session)).record_read(
-                    keywords=keywords,
+                # Same normalization MemoryService.record_read applies; ``run()``
+                # above already rejected empty keywords.
+                await MemoryRepository(session).record_read(
+                    keywords=keywords.strip()[:500],
                     result_count=result_count,
                     task_id=run_id,
                 )

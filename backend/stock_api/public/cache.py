@@ -5,21 +5,16 @@ from __future__ import annotations
 import asyncio
 import copy
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+
+from backend.stock_api.single_flight import _LockEntry, single_flight
 
 
 @dataclass(slots=True)
 class _CacheEntry:
     expires_at: float
     value: dict[str, object]
-
-
-@dataclass(slots=True)
-class _LockEntry:
-    lock: asyncio.Lock
-    users: int = 0
 
 
 class PublicStockDataCache:
@@ -43,7 +38,7 @@ class PublicStockDataCache:
         cached = await self.get(key)
         if cached is not None:
             return cached
-        async with self._single_flight(key):
+        async with single_flight(self._locks, self._lock, key):
             while True:
                 cached = await self.get(key)
                 if cached is not None:
@@ -57,20 +52,6 @@ class PublicStockDataCache:
                     generation=generation,
                 ):
                     return copy.deepcopy(value)
-
-    @asynccontextmanager
-    async def _single_flight(self, key: str) -> AsyncIterator[None]:
-        async with self._lock:
-            entry = self._locks.setdefault(key, _LockEntry(asyncio.Lock()))
-            entry.users += 1
-        try:
-            async with entry.lock:
-                yield
-        finally:
-            async with self._lock:
-                entry.users -= 1
-                if entry.users == 0 and self._locks.get(key) is entry:
-                    self._locks.pop(key, None)
 
     async def get(self, key: str) -> dict[str, object] | None:
         now = time.monotonic()
@@ -101,10 +82,6 @@ class PublicStockDataCache:
             self._put_locked(key, value, ttl_seconds)
             return True
 
-    async def put(self, key: str, value: dict[str, object], ttl_seconds: float) -> None:
-        async with self._lock:
-            self._put_locked(key, value, ttl_seconds)
-
     def _put_locked(
         self,
         key: str,
@@ -121,7 +98,7 @@ class PublicStockDataCache:
             del self._entries[oldest_key]
         self._entries[key] = _CacheEntry(
             expires_at=time.monotonic() + ttl_seconds,
-            value=copy.deepcopy(value),
+            value=value,
         )
 
     async def clear(self) -> None:

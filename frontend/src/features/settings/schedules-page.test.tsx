@@ -77,18 +77,7 @@ describe("TradingSchedulesPage", () => {
     api.listSchedules
       .mockResolvedValueOnce([schedule])
       .mockRejectedValueOnce(new Error("reload failed"));
-    api.updateSchedule.mockRejectedValue(
-      new ApiConflictError(
-        "conflict",
-        {},
-        {
-          resource: "strategy_schedule",
-          expectedRevision: 3,
-          actualRevision: 4,
-          requestId: null,
-        },
-      ),
-    );
+    api.updateSchedule.mockRejectedValue(new ApiConflictError("conflict", 3, 4));
 
     renderPage();
 

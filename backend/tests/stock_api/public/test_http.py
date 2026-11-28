@@ -24,7 +24,6 @@ def request(*, fallback_urls: tuple[str, ...] = ()) -> PublicHttpRequest:
         endpoint="test_endpoint",
         url="https://primary.example.test/data",
         fallback_urls=fallback_urls,
-        parameters={"symbol": "600519.SH"},
         headers={},
     )
 

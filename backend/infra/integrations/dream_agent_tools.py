@@ -8,8 +8,7 @@ from typing import Any, cast
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from backend.business.memories import MemoryItem, MemoryService
-from backend.business.runs import RunReportRecord
+from backend.business.memories import MemoryItem
 from backend.infra.integrations.tool_policy import SideEffectLevel
 from backend.infra.repositories.memory_repo import MemoryRepository
 from backend.infra.repositories.run_repo import RunRepository
@@ -98,7 +97,7 @@ class MemoryListTool:
         items = payload.get("items", []) if isinstance(payload, dict) else []
         try:
             async with self.session_factory() as session:
-                await MemoryService(MemoryRepository(session)).record_read(
+                await MemoryRepository(session).record_read(
                     keywords="*",
                     result_count=len(items) if isinstance(items, list) else 0,
                     task_id=run_id,
@@ -149,7 +148,7 @@ class DreamReportReadTool:
             "target_date": self.target_date.isoformat(),
             "offset": offset,
             "limit": limit,
-            "reports": [_report_payload(report) for report in reports],
+            "reports": [report.as_payload() for report in reports],
             "has_more": len(reports) == limit,
         }
 
@@ -165,10 +164,6 @@ class DreamReportReadTool:
         if abort_signal is not None and abort_signal.aborted:
             raise RuntimeError("dream report read aborted")
         return await self.run(**cast(dict[str, Any], kwargs))
-
-
-def _report_payload(report: RunReportRecord) -> dict[str, object]:
-    return report.as_payload()
 
 
 __all__ = ["DreamReportReadTool", "MemoryListTool"]

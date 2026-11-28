@@ -23,6 +23,10 @@ from backend.business.runs.job import RunJobStatus
 from backend.business.settings import AniuAgentPrompt
 from backend.business.shared.enums import RunState, RunStatus, TriggerSource
 from backend.infra.db.models import RunJobModel, StrategyRunModel
+from backend.infra.repositories.datetime_codec import (
+    format_datetime,
+    parse_datetime,
+)
 from backend.infra.repositories.task_numbering import next_task_id
 
 _MARKET_TIMEZONE = ZoneInfo("Asia/Shanghai")
@@ -34,7 +38,8 @@ def _trace_projection_and_metrics(
     """Serialize trace once for persistence and lightweight list projections."""
 
     payload = run.trace.as_dict()
-    return bound_trace_payload(payload), metrics_from_trace_payload(payload)
+    metrics = metrics_from_trace_payload(payload)
+    return bound_trace_payload(payload), metrics
 
 
 def _extract_run_report(trace: dict[str, Any]) -> str | None:
@@ -53,18 +58,6 @@ def _extract_run_report(trace: dict[str, Any]) -> str | None:
             if isinstance(content, str) and content.strip():
                 return content
     return None
-
-
-def _serialize_datetime(value: datetime | None) -> str | None:
-    if value is None:
-        return None
-    return value.isoformat()
-
-
-def _deserialize_datetime(value: str | None) -> datetime | None:
-    if value is None:
-        return None
-    return datetime.fromisoformat(value)
 
 
 def _serialize_snapshot(snapshot: StrategySnapshot) -> dict[str, object]:
@@ -102,7 +95,7 @@ def _run_values(run: StrategyRun) -> dict[str, object]:
         "total_tokens": tokens,
         "trade_count": trade_count,
         "started_at": run.started_at.isoformat(),
-        "completed_at": _serialize_datetime(run.completed_at),
+        "completed_at": format_datetime(run.completed_at),
     }
 
 
@@ -169,21 +162,21 @@ class RunRepository:
             total_tokens=tokens,
             trade_count=trade_count,
             started_at=run.started_at.isoformat(),
-            completed_at=_serialize_datetime(run.completed_at),
+            completed_at=format_datetime(run.completed_at),
         )
         self._session.add(model)
         await self._session.flush()
         return self._to_domain(model)
 
-    async def save(self, run: StrategyRun) -> StrategyRun:
+    async def save(self, run: StrategyRun) -> None:
         model = await self._session.get(StrategyRunModel, run.run_id)
         if model is None:
-            return await self.add(run)
+            await self.add(run)
+            return
 
         for field, value in _run_values(run).items():
             setattr(model, field, value)
         await self._session.flush()
-        return self._to_domain(model)
 
     async def save_fenced(
         self,
@@ -317,7 +310,7 @@ class RunRepository:
                 "summary": row.summary,
                 "summary_render_mode": row.summary_render_mode,
                 "started_at": datetime.fromisoformat(row.started_at),
-                "completed_at": _deserialize_datetime(row.completed_at),
+                "completed_at": parse_datetime(row.completed_at),
                 "tool_calls_count": int(row.tool_calls_count or 0),
                 "thinking_count": int(row.thinking_count or 0),
                 "total_tokens": int(row.total_tokens or 0),
@@ -365,7 +358,7 @@ class RunRepository:
                 RunReportRecord(
                     run_id=int(row.id),
                     started_at=datetime.fromisoformat(row.started_at),
-                    completed_at=_deserialize_datetime(row.completed_at),
+                    completed_at=parse_datetime(row.completed_at),
                     content=content,
                 )
             )
@@ -388,7 +381,7 @@ class RunRepository:
             summary_render_mode=model.summary_render_mode,
             failure_reason=model.failure_reason,
             started_at=datetime.fromisoformat(model.started_at),
-            completed_at=_deserialize_datetime(model.completed_at),
+            completed_at=parse_datetime(model.completed_at),
             current_state=RunState(current_state_value),
             trace=_deserialize_trace(dict(model.trace_json or {})),
         )

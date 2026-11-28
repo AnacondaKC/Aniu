@@ -3,16 +3,9 @@
 from __future__ import annotations
 
 import re
-from datetime import UTC, datetime
 from enum import Enum
 
 _SYMBOL_PATTERN = re.compile(r"^\d{6}$")
-
-
-def utc_now() -> datetime:
-    """Return the current UTC time."""
-
-    return datetime.now(tz=UTC)
 
 
 def ensure_non_empty_str(value: str, field_name: str) -> str:
@@ -56,12 +49,3 @@ def validate_symbol(symbol: str) -> str:
     if not _SYMBOL_PATTERN.fullmatch(normalized):
         raise ValueError("symbol must be a 6-digit stock code")
     return normalized
-
-
-def validate_quantity(quantity: int) -> int:
-    """Validate A-share board lot quantity."""
-
-    ensure_positive_int(quantity, "quantity")
-    if quantity < 100 or quantity % 100 != 0:
-        raise ValueError("quantity must be at least 100 and a multiple of 100")
-    return quantity

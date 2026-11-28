@@ -2,8 +2,7 @@ import createClient, { createQuerySerializer } from "openapi-fetch";
 
 import type { paths } from "@/generated/api-schema";
 import { clearAuthSession, getCsrfToken, setAuthSession } from "@/lib/auth-session";
-
-type QueryParamValue = string | number | boolean | null | undefined;
+import { isRecord } from "@/lib/utils";
 
 function resolveApiBaseUrl(): string {
   const env = import.meta.env as { VITE_API_BASE_URL?: unknown };
@@ -28,43 +27,24 @@ function clientBaseUrl() {
 
 class ApiError extends Error {
   status: number;
-  payload: unknown;
 
-  constructor(message: string, status: number, payload: unknown) {
+  constructor(message: string, status: number) {
     super(message);
     this.name = "ApiError";
     this.status = status;
-    this.payload = payload;
   }
 }
 
 export class ApiConflictError extends ApiError {
-  resource: string;
   expectedRevision: number;
   actualRevision: number;
-  requestId: string | null;
 
-  constructor(
-    message: string,
-    payload: unknown,
-    details: {
-      resource: string;
-      expectedRevision: number;
-      actualRevision: number;
-      requestId: string | null;
-    },
-  ) {
-    super(message, 409, payload);
+  constructor(message: string, expectedRevision: number, actualRevision: number) {
+    super(message, 409);
     this.name = "ApiConflictError";
-    this.resource = details.resource;
-    this.expectedRevision = details.expectedRevision;
-    this.actualRevision = details.actualRevision;
-    this.requestId = details.requestId;
+    this.expectedRevision = expectedRevision;
+    this.actualRevision = actualRevision;
   }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function getConflictDetails(payload: unknown) {
@@ -75,17 +55,14 @@ function getConflictDetails(payload: unknown) {
   if (
     error.code !== "ConfigurationConflictError" ||
     !isRecord(error.details) ||
-    typeof error.details.resource !== "string" ||
     typeof error.details.expected_revision !== "number" ||
     typeof error.details.actual_revision !== "number"
   ) {
     return null;
   }
   return {
-    resource: error.details.resource,
     expectedRevision: error.details.expected_revision,
     actualRevision: error.details.actual_revision,
-    requestId: typeof error.request_id === "string" ? error.request_id : null,
   };
 }
 
@@ -93,21 +70,9 @@ export function isApiConflictError(error: unknown): error is ApiConflictError {
   return error instanceof ApiConflictError;
 }
 
-export function buildApiUrl(path: string, params?: Record<string, QueryParamValue>) {
+export function buildApiUrl(path: string) {
   const normalizedPath = path.startsWith("/") ? path : `/${path}`;
-  const query = new URLSearchParams();
-
-  if (params) {
-    for (const [key, value] of Object.entries(params)) {
-      if (value === undefined || value === null || value === "") {
-        continue;
-      }
-      query.set(key, String(value));
-    }
-  }
-
-  const suffix = query.size > 0 ? `${normalizedPath}?${query.toString()}` : normalizedPath;
-  return API_BASE_URL ? `${API_BASE_URL}${suffix}` : suffix;
+  return API_BASE_URL ? `${API_BASE_URL}${normalizedPath}` : normalizedPath;
 }
 
 function formatDetail(raw: unknown): string {
@@ -162,9 +127,9 @@ export function getResponseData<T>(result: ApiResult<T>): T {
     const message = extractErrorMessage(result.error, result.response);
     const conflict = result.response.status === 409 ? getConflictDetails(result.error) : null;
     if (conflict) {
-      throw new ApiConflictError(message, result.error, conflict);
+      throw new ApiConflictError(message, conflict.expectedRevision, conflict.actualRevision);
     }
-    throw new ApiError(message, result.response.status, result.error);
+    throw new ApiError(message, result.response.status);
   }
   return result.data;
 }

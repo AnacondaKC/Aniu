@@ -1,9 +1,6 @@
 """Tests for metrics derived from persisted two-stage traces."""
 
-from backend.business.runs import (
-    metrics_from_trace_payload,
-    run_stage_status_from_trace_payload,
-)
+from backend.business.runs import metrics_from_trace_payload
 
 
 def test_metrics_use_only_completed_run_stage_trade_count() -> None:
@@ -23,7 +20,6 @@ def test_metrics_use_only_completed_run_stage_trade_count() -> None:
     }
 
     assert metrics_from_trace_payload(trace) == (0, 0, 0, 2)
-    assert run_stage_status_from_trace_payload(trace) == "completed"
 
 
 def test_tool_metrics_use_model_content_characters_after_redaction() -> None:
@@ -61,4 +57,3 @@ def test_non_completed_run_does_not_report_trade_count() -> None:
     }
 
     assert metrics_from_trace_payload(trace)[3] == 0
-    assert run_stage_status_from_trace_payload(trace) == "failed"

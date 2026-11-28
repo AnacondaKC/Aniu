@@ -11,14 +11,14 @@ from contextlib import suppress
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from backend.business.dreams import DreamService, DreamStatus, MemoryDream
-from backend.infra.lease_guard import run_while_lease_valid
+from backend.infra.lease_guard import renew_lease_loop, run_with_renewing_lease
 from backend.infra.repositories.memory_dream_repo import MemoryDreamRepository
 from backend.infra.repositories.task_lease_repo import TaskLeaseRepository
 
 logger = logging.getLogger(__name__)
 DREAM_LEASE_SECONDS = 60.0
 DREAM_LEASE_RENEW_SECONDS = 20.0
-DREAM_RECOVERY_INTERVAL_SECONDS = 10.0
+DREAM_RECOVERY_INTERVAL_SECONDS = 60.0
 DREAM_QUEUE_MAXSIZE = 256
 
 
@@ -89,18 +89,15 @@ class MemoryDreamWorker:
         for dream in pending:
             self._enqueue(dream.task_id)
 
-    async def _fail_expired_running(self) -> bool:
+    async def _fail_expired_running(self) -> None:
         async with self._session_factory() as session:
             running_ids = [
                 dream.task_id
                 for dream in await MemoryDreamRepository(session).list_running()
             ]
 
-        changed = False
         for task_id in running_ids:
-            if await self._recover_running_task(task_id):
-                changed = True
-        return changed
+            await self._recover_running_task(task_id)
 
     async def _recover_running_task(self, task_id: int) -> bool:
         lease_key = self._lease_key(task_id)
@@ -164,24 +161,7 @@ class MemoryDreamWorker:
 
     async def _execute(self, task_id: int) -> None:
         lease_key = self._lease_key(task_id)
-        async with self._session_factory() as session:
-            owner_id = f"{self._owner_id}:{uuid.uuid4().hex}"
-            acquired = await TaskLeaseRepository(session).try_acquire(
-                lease_key=lease_key,
-                owner_id=owner_id,
-                lease_seconds=DREAM_LEASE_SECONDS,
-            )
-            if not acquired:
-                logger.debug("another worker owns memory dream task_id=%s", task_id)
-                return
-            await session.commit()
-
-        stop_renewal = asyncio.Event()
-        lease_lost = asyncio.Event()
-        renewal_task = asyncio.create_task(
-            self._renew_lease(lease_key, owner_id, stop_renewal, lease_lost),
-            name=f"aniu-memory-dream-lease-{task_id}",
-        )
+        owner_id = f"{self._owner_id}:{uuid.uuid4().hex}"
 
         async def execute_dream() -> None:
             async with self._session_factory() as session:
@@ -201,22 +181,18 @@ class MemoryDreamWorker:
                     task_id, execution_fence=fenced_save
                 )
 
-        try:
-            await run_while_lease_valid(
-                execute_dream,
-                lease_lost=lease_lost,
-                task_name=f"aniu-memory-dream-{task_id}",
-            )
-        finally:
-            stop_renewal.set()
-            renewal_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await renewal_task
-            async with self._session_factory() as session:
-                await TaskLeaseRepository(session).release(
-                    lease_key=lease_key, owner_id=owner_id
-                )
-                await session.commit()
+        ran = await run_with_renewing_lease(
+            execute_dream,
+            session_factory=self._session_factory,
+            lease_key=lease_key,
+            owner_id=owner_id,
+            lease_seconds=DREAM_LEASE_SECONDS,
+            renew=self._renew_lease,
+            renewal_task_name=f"aniu-memory-dream-lease-{task_id}",
+            task_name=f"aniu-memory-dream-{task_id}",
+        )
+        if not ran:
+            logger.debug("another worker owns memory dream task_id=%s", task_id)
 
     async def _renew_lease(
         self,
@@ -225,34 +201,18 @@ class MemoryDreamWorker:
         stop: asyncio.Event,
         lease_lost: asyncio.Event,
     ) -> None:
-        while True:
-            try:
-                await asyncio.wait_for(stop.wait(), timeout=DREAM_LEASE_RENEW_SECONDS)
-                return
-            except TimeoutError:
-                pass
-            try:
-                async with self._session_factory() as session:
-                    renewed = await TaskLeaseRepository(session).renew(
-                        lease_key=lease_key,
-                        owner_id=owner_id,
-                        lease_seconds=DREAM_LEASE_SECONDS,
-                    )
-                    await session.commit()
-                if not renewed:
-                    logger.warning(
-                        "memory dream lease was lost",
-                        extra={"lease_key": lease_key},
-                    )
-                    lease_lost.set()
-                    return
-            except Exception:
-                logger.exception(
-                    "failed to renew memory dream lease",
-                    extra={"lease_key": lease_key},
-                )
-                lease_lost.set()
-                return
+        await renew_lease_loop(
+            session_factory=self._session_factory,
+            lease_key=lease_key,
+            owner_id=owner_id,
+            lease_seconds=DREAM_LEASE_SECONDS,
+            renew_seconds=DREAM_LEASE_RENEW_SECONDS,
+            stop=stop,
+            lease_lost=lease_lost,
+            lost_message="memory dream lease was lost",
+            error_message="failed to renew memory dream lease",
+            error_extra={"lease_key": lease_key},
+        )
 
     def _lease_key(self, task_id: int) -> str:
         return f"memory-dream:{task_id}"

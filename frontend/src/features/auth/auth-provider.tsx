@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 
 import { fetchAuthSession, login as loginRequest, logout as logoutRequest } from "@/lib/api";
 import { getAuthSession, subscribeAuthSession, type AuthSessionState } from "@/lib/auth-session";
@@ -29,10 +29,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [probeAttempt, setProbeAttempt] = useState(0);
 
   useEffect(() => subscribeAuthSession(() => setSession(getAuthSession())), []);
-
-  const refresh = useCallback(async () => {
-    await fetchAuthSession();
-  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -66,7 +62,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     () => ({
       ...session,
       loading,
-      refresh,
       login: async (token) => {
         await loginRequest(token);
       },
@@ -74,7 +69,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         await logoutRequest();
       },
     }),
-    [session, loading, refresh],
+    [session, loading],
   );
 
   if (probeError) {

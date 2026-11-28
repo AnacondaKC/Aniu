@@ -501,7 +501,7 @@ def normalize_news_feed(
         if isinstance(values, list)
         else find_rows(raw) or []
     )
-    items = _news_items(rows, content_kind="news", official=False)[: request.limit or 0]
+    items = _news_items(rows, content_kind="news", official=False)[: request.limit]
     require_items(items, "资讯流")
     return NormalizedData(
         {
@@ -577,38 +577,23 @@ def normalize_news_search(raw: object, request: NewsSearchRequest) -> Normalized
 
 
 def _financial_item(row: JsonRecord, mode: str) -> dict[str, object]:
-    if mode == "latest":
-        revenue_key = "TOTAL_OPERATEINCOME"
-        roe_key = "ROEJQ"
-        gross_margin_key = "XSMLL"
-        debt_key = "ZCFZL"
-        revenue_yoy_key = "TOTALOPERATEREVETZ"
-        profit_yoy_key = "PARENTNETPROFITTZ"
-        revenue_qoq_key = "YYZSRGDHBZC"
-        profit_qoq_key = "NETPROFITRPHBZC"
-    else:
-        revenue_key = "TOTALOPERATEREVE"
-        roe_key = "ROE_DILUTED"
-        gross_margin_key = "GROSS_PROFIT_RATIO"
-        debt_key = "ZCFZL"
-        revenue_yoy_key = "TOTALOPERATEREVETZ"
-        profit_yoy_key = "PARENTNETPROFITTZ"
-        revenue_qoq_key = "YYZSRGDHBZC"
-        profit_qoq_key = "NETPROFITRPHBZC"
+    latest = mode == "latest"
     return {
         "report_period": normalize_date(row.get("REPORT_DATE")),
         "eps": first_number(row, "EPSJB"),
-        "roe": first_number(row, roe_key),
-        "revenue": first_number(row, revenue_key),
-        "net_profit": first_number(
-            row, "PARENT_NETPROFIT" if mode == "latest" else "PARENTNETPROFIT"
+        "roe": first_number(row, "ROEJQ" if latest else "ROE_DILUTED"),
+        "revenue": first_number(
+            row, "TOTAL_OPERATEINCOME" if latest else "TOTALOPERATEREVE"
         ),
-        "gross_margin": first_number(row, gross_margin_key),
-        "debt_asset_ratio": first_number(row, debt_key),
-        "revenue_yoy": first_number(row, revenue_yoy_key),
-        "net_profit_yoy": first_number(row, profit_yoy_key),
-        "revenue_rolling_qoq": first_number(row, revenue_qoq_key),
-        "net_profit_rolling_qoq": first_number(row, profit_qoq_key),
+        "net_profit": first_number(
+            row, "PARENT_NETPROFIT" if latest else "PARENTNETPROFIT"
+        ),
+        "gross_margin": first_number(row, "XSMLL" if latest else "GROSS_PROFIT_RATIO"),
+        "debt_asset_ratio": first_number(row, "ZCFZL"),
+        "revenue_yoy": first_number(row, "TOTALOPERATEREVETZ"),
+        "net_profit_yoy": first_number(row, "PARENTNETPROFITTZ"),
+        "revenue_rolling_qoq": first_number(row, "YYZSRGDHBZC"),
+        "net_profit_rolling_qoq": first_number(row, "NETPROFITRPHBZC"),
     }
 
 
@@ -636,11 +621,12 @@ def _safe_text(value: object) -> str:
 def _safe_errors(value: object) -> dict[str, str]:
     if not isinstance(value, dict):
         return {}
-    return {
-        str(_safe_text(key)): _safe_text(item)[:500]
-        for key, item in value.items()
-        if _safe_text(item)
-    }
+    errors: dict[str, str] = {}
+    for key, item in value.items():
+        message = _safe_text(item)
+        if message:
+            errors[str(_safe_text(key))] = message[:500]
+    return errors
 
 
 def _report_item(row: JsonRecord) -> dict[str, object]:
@@ -843,24 +829,6 @@ def _paged_symbol_result_data(
         "total": _integer_or_zero(root.get("total")),
         "items": list(items),
     }
-
-
-def _paged_symbol_result(
-    root: JsonRecord,
-    symbol: str,
-    page: int,
-    limit: int,
-    items: Sequence[Mapping[str, object]],
-) -> NormalizedData:
-    return NormalizedData(
-        {
-            "symbol": symbol,
-            "page": page,
-            "limit": limit,
-            "total": _integer_or_zero(root.get("total")),
-            "items": items,
-        }
-    )
 
 
 def _integer_or_zero(value: object) -> int:

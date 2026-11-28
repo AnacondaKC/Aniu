@@ -81,22 +81,6 @@ def active_exception_message() -> str | None:
     return str(active_exception) or type(active_exception).__name__
 
 
-def dataframe_payload(value: object) -> dict[str, object]:
-    """Convert a pandas-like DataFrame without importing pandas in core installs."""
-
-    columns = getattr(value, "columns", None)
-    itertuples = getattr(value, "itertuples", None)
-    if columns is None or not callable(itertuples):
-        raise TypeError("provider result is not a DataFrame-like object")
-    return {
-        "columns": [str(column) for column in columns],
-        "rows": [
-            [json_safe(cell) for cell in row]
-            for row in itertuples(index=False, name=None)
-        ],
-    }
-
-
 def json_safe(value: object) -> object:
     """Convert provider values to JSON-safe primitives for tools and logs."""
 
@@ -110,20 +94,12 @@ def json_safe(value: object) -> object:
         return {str(key): json_safe(item) for key, item in value.items()}
     if isinstance(value, (list, tuple, set, frozenset)):
         return [json_safe(item) for item in value]
-    item = getattr(value, "item", None)
-    if callable(item):
-        try:
-            return json_safe(item())
-        except (TypeError, ValueError):
-            pass
     isoformat = getattr(value, "isoformat", None)
     if callable(isoformat):
         try:
             return str(isoformat())
         except (TypeError, ValueError):
             pass
-    if hasattr(value, "columns") and hasattr(value, "itertuples"):
-        return dataframe_payload(value)
     return str(value)
 
 
@@ -132,7 +108,6 @@ __all__ = [
     "StockApiCallLogger",
     "StockApiProvider",
     "active_exception_message",
-    "dataframe_payload",
     "emit_stock_api_call_log",
     "json_safe",
 ]

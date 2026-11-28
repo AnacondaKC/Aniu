@@ -5,17 +5,35 @@ from __future__ import annotations
 import re
 from dataclasses import asdict, dataclass
 from datetime import date
-from typing import ClassVar, Literal
+from typing import ClassVar, Literal, TypeAliasType, get_args
 
 from backend.stock_api.public.errors import InvalidStockRequest
 
 type ProviderName = Literal["eastmoney", "tencent", "sina"]
+type Exchange = Literal["SH", "SZ"]
+type KlinePeriod = Literal["1m", "5m", "15m", "30m", "60m", "day", "week", "month"]
+type KlineAdjust = Literal["none", "qfq", "hfq"]
+type RankingSort = Literal[
+    "price", "change_percent", "volume", "amount", "turnover_rate", "net_inflow"
+]
+type SortOrder = Literal["asc", "desc"]
+type QuoteDetail = Literal["basic", "full"]
+type IntradayDays = Literal[1, 5]
+type StockMarketScope = Literal["all_a", "sh_a", "sz_a", "chinext", "star"]
+type SectorType = Literal["industry", "concept"]
+type ConnectDirection = Literal["all", "northbound", "southbound"]
+type FinancialsMode = Literal["latest", "quarterly"]
+type ForecastMode = Literal["summary", "institutions"]
+type ReportCategory = Literal["strategy", "macro", "broker", "industry"]
+type ReportContent = Literal["summary", "full"]
+type NewsFeed = Literal["headlines", "flash", "finance", "global", "stocks", "money"]
 
 _SH_A_SHARE = re.compile(r"^(?:600|601|603|605|688)\d{3}$")
 _SZ_A_SHARE = re.compile(r"^(?:000|001|002|003|300|301)\d{3}$")
 _SH_INDEX = re.compile(r"^000\d{3}$")
 _SZ_INDEX = re.compile(r"^399\d{3}$")
 _SYMBOL = re.compile(r"^(\d{6})(?:\.(SH|SZ))?$")
+_MISSING_SUFFIX = "证券代码必须包含交易所后缀。"
 
 
 def normalize_symbol(value: str) -> str:
@@ -64,25 +82,38 @@ def normalize_index_symbol(value: str) -> str:
     return f"{code}.{market}"
 
 
+def split_symbol(value: str) -> tuple[str, Exchange] | None:
+    """Split one ``600519.SH`` style code once, or return ``None``."""
+
+    match = _SYMBOL.fullmatch(value.strip().upper()) if isinstance(value, str) else None
+    if match is None or match.group(2) is None:
+        return None
+    code, market = match.groups()
+    return code, "SH" if market == "SH" else "SZ"
+
+
+def market_symbol_parts(value: str) -> tuple[str, Exchange]:
+    """Return the code and exchange of one suffixed symbol in one parse."""
+
+    parts = split_symbol(value)
+    if parts is None:
+        raise InvalidStockRequest(_MISSING_SUFFIX)
+    return parts
+
+
 def market_symbol_code(value: str) -> str:
-    match = _SYMBOL.fullmatch(value.strip().upper()) if isinstance(value, str) else None
-    if match is None or match.group(2) is None:
-        raise InvalidStockRequest("证券代码必须包含交易所后缀。")
-    return match.group(1)
+    return market_symbol_parts(value)[0]
 
 
-def market_symbol_market(value: str) -> Literal["SH", "SZ"]:
-    match = _SYMBOL.fullmatch(value.strip().upper()) if isinstance(value, str) else None
-    if match is None or match.group(2) is None:
-        raise InvalidStockRequest("证券代码必须包含交易所后缀。")
-    return "SH" if match.group(2) == "SH" else "SZ"
+def market_symbol_market(value: str) -> Exchange:
+    return market_symbol_parts(value)[1]
 
 
 def symbol_code(value: str) -> str:
     return normalize_symbol(value)[:6]
 
 
-def symbol_market(value: str) -> Literal["SH", "SZ"]:
+def symbol_market(value: str) -> Exchange:
     market = normalize_symbol(value)[-2:]
     if market == "SH":
         return "SH"
@@ -94,6 +125,10 @@ def _choice(value: object, name: str, choices: tuple[object, ...]) -> None:
         raise InvalidStockRequest(
             f"{name} 必须为：{'、'.join(str(item) for item in choices)}。"
         )
+
+
+def _literal_choice(value: object, name: str, alias: TypeAliasType) -> None:
+    _choice(value, name, get_args(alias.__value__))
 
 
 def _integer(value: object, name: str, minimum: int, maximum: int) -> None:
@@ -156,7 +191,7 @@ class MarketBreadthRequest(MarketDataRequest):
 @dataclass(frozen=True, slots=True)
 class IndexKlineRequest(MarketDataRequest):
     symbol: str
-    period: Literal["1m", "5m", "15m", "30m", "60m", "day", "week", "month"] = "day"
+    period: KlinePeriod = "day"
     start_date: str | None = None
     end_date: str | None = None
     limit: int = 5
@@ -166,11 +201,7 @@ class IndexKlineRequest(MarketDataRequest):
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "symbol", normalize_index_symbol(self.symbol))
-        _choice(
-            self.period,
-            "period",
-            ("1m", "5m", "15m", "30m", "60m", "day", "week", "month"),
-        )
+        _literal_choice(self.period, "period", KlinePeriod)
         _date(self.start_date, "start_date")
         _date(self.end_date, "end_date")
         if self.start_date and self.end_date and self.start_date > self.end_date:
@@ -181,7 +212,7 @@ class IndexKlineRequest(MarketDataRequest):
 @dataclass(frozen=True, slots=True)
 class QuoteSnapshotRequest(StockMarketRequest):
     symbols: tuple[str, ...]
-    detail: Literal["basic", "full"] = "basic"
+    detail: QuoteDetail = "basic"
 
     operation: ClassVar[str] = "quote.snapshot"
 
@@ -191,7 +222,7 @@ class QuoteSnapshotRequest(StockMarketRequest):
             raise InvalidStockRequest("symbols 必须包含 1 到 60 个证券代码。")
         if len(set(values)) != len(values):
             raise InvalidStockRequest("symbols 不允许包含重复证券代码。")
-        _choice(self.detail, "detail", ("basic", "full"))
+        _literal_choice(self.detail, "detail", QuoteDetail)
         if self.detail == "full" and len(values) > 20:
             raise InvalidStockRequest("detail=full 时最多查询 20 个证券代码。")
         object.__setattr__(self, "symbols", values)
@@ -200,8 +231,8 @@ class QuoteSnapshotRequest(StockMarketRequest):
 @dataclass(frozen=True, slots=True)
 class KlineRequest(StockMarketRequest):
     symbol: str
-    period: Literal["1m", "5m", "15m", "30m", "60m", "day", "week", "month"] = "day"
-    adjust: Literal["none", "qfq", "hfq"] = "qfq"
+    period: KlinePeriod = "day"
+    adjust: KlineAdjust = "qfq"
     start_date: str | None = None
     end_date: str | None = None
     limit: int = 120
@@ -210,12 +241,8 @@ class KlineRequest(StockMarketRequest):
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "symbol", normalize_symbol(self.symbol))
-        _choice(
-            self.period,
-            "period",
-            ("1m", "5m", "15m", "30m", "60m", "day", "week", "month"),
-        )
-        _choice(self.adjust, "adjust", ("none", "qfq", "hfq"))
+        _literal_choice(self.period, "period", KlinePeriod)
+        _literal_choice(self.adjust, "adjust", KlineAdjust)
         _date(self.start_date, "start_date")
         _date(self.end_date, "end_date")
         if self.start_date and self.end_date and self.start_date > self.end_date:
@@ -226,58 +253,50 @@ class KlineRequest(StockMarketRequest):
 @dataclass(frozen=True, slots=True)
 class IntradayRequest(StockMarketRequest):
     symbol: str
-    days: Literal[1, 5] = 1
+    days: IntradayDays = 1
     limit: int = 120
 
     operation: ClassVar[str] = "chart.intraday"
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "symbol", normalize_symbol(self.symbol))
-        _choice(self.days, "days", (1, 5))
+        _literal_choice(self.days, "days", IntradayDays)
         _integer(self.limit, "limit", 1, 300)
 
 
 def _ranking_values(sort: object, order: object, page: int, limit: int) -> None:
-    _choice(
-        sort,
-        "sort",
-        ("price", "change_percent", "volume", "amount", "turnover_rate", "net_inflow"),
-    )
-    _choice(order, "order", ("asc", "desc"))
+    _literal_choice(sort, "sort", RankingSort)
+    _literal_choice(order, "order", SortOrder)
     _page_limit(page, limit)
 
 
 @dataclass(frozen=True, slots=True)
 class StockRankingRequest(StockMarketRequest):
-    market: Literal["all_a", "sh_a", "sz_a", "chinext", "star"] = "all_a"
-    sort: Literal[
-        "price", "change_percent", "volume", "amount", "turnover_rate", "net_inflow"
-    ] = "change_percent"
-    order: Literal["asc", "desc"] = "desc"
+    market: StockMarketScope = "all_a"
+    sort: RankingSort = "change_percent"
+    order: SortOrder = "desc"
     page: int = 1
     limit: int = 20
 
     operation: ClassVar[str] = "ranking.stocks"
 
     def __post_init__(self) -> None:
-        _choice(self.market, "market", ("all_a", "sh_a", "sz_a", "chinext", "star"))
+        _literal_choice(self.market, "market", StockMarketScope)
         _ranking_values(self.sort, self.order, self.page, self.limit)
 
 
 @dataclass(frozen=True, slots=True)
 class SectorRankingRequest(StockMarketRequest):
-    sector_type: Literal["industry", "concept"] = "industry"
-    sort: Literal[
-        "price", "change_percent", "volume", "amount", "turnover_rate", "net_inflow"
-    ] = "change_percent"
-    order: Literal["asc", "desc"] = "desc"
+    sector_type: SectorType = "industry"
+    sort: RankingSort = "change_percent"
+    order: SortOrder = "desc"
     page: int = 1
     limit: int = 20
 
     operation: ClassVar[str] = "ranking.sectors"
 
     def __post_init__(self) -> None:
-        _choice(self.sector_type, "sector_type", ("industry", "concept"))
+        _literal_choice(self.sector_type, "sector_type", SectorType)
         _ranking_values(self.sort, self.order, self.page, self.limit)
 
 
@@ -308,33 +327,33 @@ class StockMoneyFlowIntradayRequest(StockMarketRequest):
 
 @dataclass(frozen=True, slots=True)
 class SectorMoneyFlowRequest(StockMarketRequest):
-    sector_type: Literal["industry", "concept"] = "industry"
+    sector_type: SectorType = "industry"
     page: int = 1
     limit: int = 20
 
     operation: ClassVar[str] = "money_flow.sector"
 
     def __post_init__(self) -> None:
-        _choice(self.sector_type, "sector_type", ("industry", "concept"))
+        _literal_choice(self.sector_type, "sector_type", SectorType)
         _page_limit(self.page, self.limit)
 
 
 @dataclass(frozen=True, slots=True)
 class ConnectMoneyFlowRequest(StockMarketRequest):
-    direction: Literal["all", "northbound", "southbound"] = "all"
+    direction: ConnectDirection = "all"
     limit: int = 120
 
     operation: ClassVar[str] = "money_flow.connect"
 
     def __post_init__(self) -> None:
-        _choice(self.direction, "direction", ("all", "northbound", "southbound"))
+        _literal_choice(self.direction, "direction", ConnectDirection)
         _integer(self.limit, "limit", 1, 300)
 
 
 @dataclass(frozen=True, slots=True)
 class FinancialsRequest(StockMarketRequest):
     symbol: str
-    mode: Literal["latest", "quarterly"] = "latest"
+    mode: FinancialsMode = "latest"
     page: int | None = None
     limit: int | None = None
 
@@ -342,7 +361,7 @@ class FinancialsRequest(StockMarketRequest):
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "symbol", normalize_symbol(self.symbol))
-        _choice(self.mode, "mode", ("latest", "quarterly"))
+        _literal_choice(self.mode, "mode", FinancialsMode)
         if self.mode == "latest":
             if self.page is not None or self.limit is not None:
                 raise InvalidStockRequest(
@@ -407,7 +426,7 @@ class OperatingIndicatorsRequest(StockMarketRequest):
 
 @dataclass(frozen=True, slots=True)
 class MarketReportsRequest(StockMarketRequest):
-    category: Literal["strategy", "macro", "broker", "industry"] = "strategy"
+    category: ReportCategory = "strategy"
     days: int | None = None
     top: int = 3
     index: int | None = None
@@ -416,7 +435,7 @@ class MarketReportsRequest(StockMarketRequest):
     operation: ClassVar[str] = "research.market_reports"
 
     def __post_init__(self) -> None:
-        _choice(self.category, "category", ("strategy", "macro", "broker", "industry"))
+        _literal_choice(self.category, "category", ReportCategory)
         days = (
             (0 if self.category == "broker" else 1) if self.days is None else self.days
         )
@@ -434,7 +453,7 @@ class StockReportsRequest(StockMarketRequest):
     symbol: str
     page: int | None = None
     limit: int | None = None
-    content: Literal["summary", "full"] = "summary"
+    content: ReportContent = "summary"
     report_id: str | None = None
     summary_max_characters: int | None = 1_000
 
@@ -442,7 +461,7 @@ class StockReportsRequest(StockMarketRequest):
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "symbol", normalize_symbol(self.symbol))
-        _choice(self.content, "content", ("summary", "full"))
+        _literal_choice(self.content, "content", ReportContent)
         if self.report_id is not None and (
             not isinstance(self.report_id, str)
             or re.fullmatch(r"[A-Za-z0-9_-]{1,64}", self.report_id) is None
@@ -477,7 +496,7 @@ class StockReportsRequest(StockMarketRequest):
 @dataclass(frozen=True, slots=True)
 class ForecastRequest(StockMarketRequest):
     symbol: str
-    mode: Literal["summary", "institutions"] = "summary"
+    mode: ForecastMode = "summary"
     page: int | None = None
     limit: int | None = None
 
@@ -485,7 +504,7 @@ class ForecastRequest(StockMarketRequest):
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "symbol", normalize_symbol(self.symbol))
-        _choice(self.mode, "mode", ("summary", "institutions"))
+        _literal_choice(self.mode, "mode", ForecastMode)
         if self.mode == "summary":
             if self.page is not None or self.limit is not None:
                 raise InvalidStockRequest(
@@ -511,20 +530,14 @@ class RatingsRequest(StockMarketRequest):
 
 @dataclass(frozen=True, slots=True)
 class NewsFeedRequest(StockMarketRequest):
-    feed: Literal["headlines", "flash", "finance", "global", "stocks", "money"] = (
-        "headlines"
-    )
+    feed: NewsFeed = "headlines"
     page: int = 1
     limit: int | None = None
 
     operation: ClassVar[str] = "news.feed"
 
     def __post_init__(self) -> None:
-        _choice(
-            self.feed,
-            "feed",
-            ("headlines", "flash", "finance", "global", "stocks", "money"),
-        )
+        _literal_choice(self.feed, "feed", NewsFeed)
         if self.feed in {"headlines", "flash"} and self.page != 1:
             raise InvalidStockRequest(f"feed={self.feed} 仅支持 page=1。")
         _integer(self.page, "page", 1, 100)
@@ -612,12 +625,15 @@ type PublicStockRequest = (
 __all__ = [
     "AnnouncementsRequest",
     "ConnectMoneyFlowRequest",
+    "Exchange",
     "FinancialsRequest",
     "ForecastRequest",
     "IndustryComparisonRequest",
     "IndexKlineRequest",
     "IndexQuoteRequest",
     "IntradayRequest",
+    "KlineAdjust",
+    "KlinePeriod",
     "KlineRequest",
     "MarketBreadthRequest",
     "MarketDataRequest",
@@ -628,10 +644,12 @@ __all__ = [
     "ProviderName",
     "PublicStockRequest",
     "QuoteSnapshotRequest",
+    "RankingSort",
     "RatingsRequest",
     "SectorMoneyFlowRequest",
     "SectorRankingRequest",
     "ShareholdersRequest",
+    "SortOrder",
     "StockMarketRequest",
     "StockMoneyFlowHistoryRequest",
     "StockMoneyFlowIntradayRequest",
@@ -641,8 +659,10 @@ __all__ = [
     "ValuationRequest",
     "market_symbol_code",
     "market_symbol_market",
+    "market_symbol_parts",
     "normalize_index_symbol",
     "normalize_symbol",
+    "split_symbol",
     "symbol_code",
     "symbol_market",
 ]

@@ -106,23 +106,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/aniu/market/overview": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get Market Overview */
-        get: operations["get_market_overview_api_aniu_market_overview_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/aniu/market/overview/details": {
         parameters: {
             query?: never;
@@ -890,52 +873,6 @@ export interface components {
             trends: {
                 [key: string]: unknown;
             }[];
-        };
-        /** MarketOverviewResponse */
-        MarketOverviewResponse: {
-            /** Breadth */
-            breadth?: {
-                [key: string]: unknown;
-            } | null;
-            /** Errors */
-            errors: components["schemas"]["MarketResourceErrorResponse"][];
-            /** Flash News */
-            flash_news: {
-                [key: string]: unknown;
-            }[];
-            /**
-             * Generated At
-             * Format: date-time
-             */
-            generated_at: string;
-            /** Headlines */
-            headlines: {
-                [key: string]: unknown;
-            }[];
-            /** Hotspots */
-            hotspots: {
-                [key: string]: {
-                    [key: string]: unknown;
-                }[];
-            };
-            /** Indices */
-            indices: {
-                [key: string]: unknown;
-            }[];
-            /** Rankings */
-            rankings: {
-                [key: string]: {
-                    [key: string]: unknown;
-                }[];
-            };
-            /** Trends */
-            trends: {
-                [key: string]: unknown;
-            }[];
-            /** Turnover */
-            turnover: {
-                [key: string]: unknown;
-            };
         };
         /** MarketResourceErrorResponse */
         MarketResourceErrorResponse: {
@@ -2164,71 +2101,6 @@ export interface operations {
             };
             /** @description Request validation failed */
             422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-        };
-    };
-    get_market_overview_api_aniu_market_overview_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["MarketOverviewResponse"];
-                };
-            };
-            /** @description Authentication required */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description Request forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description Request rate limited */
-            429: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description Upstream integration failed */
-            502: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description Service unavailable */
-            503: {
                 headers: {
                     [name: string]: unknown;
                 };

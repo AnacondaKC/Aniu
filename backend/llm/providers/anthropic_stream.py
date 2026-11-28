@@ -16,21 +16,11 @@ from backend.llm.contracts import (
     StopReason,
     TextContent,
     ThinkingContent,
-    ToolCallContent,
     Usage,
+    tool_call_content,
 )
 from backend.llm.errors import empty_response, invalid_response
-from backend.llm.events import (
-    ReasoningDelta,
-    ReasoningEnded,
-    ReasoningStarted,
-    TextDelta,
-    TextEnded,
-    TextStarted,
-    ToolCallDelta,
-    ToolCallEnded,
-    ToolCallStarted,
-)
+from backend.llm.events import ReasoningDelta, TextDelta
 from backend.llm.providers.extract import _claude_stop_reason
 from backend.llm.providers.http import _parse_tool_arguments
 from backend.llm.providers.types import EventSink
@@ -114,7 +104,7 @@ class AnthropicStreamAccumulator:
         elif event_type == "content_block_delta":
             await self._accept_block_delta(raw, emit)
         elif event_type == "content_block_stop":
-            await self._accept_block_stop(raw, emit)
+            await self._accept_block_stop(raw)
         elif event_type == "message_delta":
             self._accept_message_delta(raw)
         elif event_type == "message_stop":
@@ -174,21 +164,11 @@ class AnthropicStreamAccumulator:
         emit: EventSink,
     ) -> None:
         if state.type == "text":
-            await emit(TextStarted(index))
             if state.text:
                 await emit(TextDelta(state.text, index))
         elif state.type in {"thinking", "redacted_thinking"}:
-            await emit(ReasoningStarted(index))
             if state.thinking:
                 await emit(ReasoningDelta(state.thinking, index))
-        elif state.type == "tool_use":
-            await emit(
-                ToolCallStarted(
-                    index,
-                    state.id or f"tool-call-{index}",
-                    state.name,
-                )
-            )
 
     async def _accept_block_delta(
         self,
@@ -231,12 +211,10 @@ class AnthropicStreamAccumulator:
             fragment = str(delta.get("partial_json") or "")
             if fragment:
                 state.argument_parts.append(fragment)
-                await emit(ToolCallDelta(index, fragment))
 
     async def _accept_block_stop(
         self,
         raw: dict[str, Any],
-        emit: EventSink,
     ) -> None:
         index = raw.get("index")
         if not isinstance(index, int):
@@ -244,13 +222,8 @@ class AnthropicStreamAccumulator:
         state = self._require_block(index)
         if state.closed:
             raise invalid_response("Claude content block stopped more than once")
-        if state.type == "text":
-            await emit(TextEnded(state.text, index))
-        elif state.type in {"thinking", "redacted_thinking"}:
-            await emit(ReasoningEnded(state.thinking, index))
-        elif state.type == "tool_use":
+        if state.type == "tool_use":
             state.tool_call = self._finish_tool(index, state)
-            await emit(ToolCallEnded(index, state.tool_call))
         state.closed = True
 
     @staticmethod
@@ -280,7 +253,7 @@ class AnthropicStreamAccumulator:
                 "Claude event referenced an unknown content block"
             ) from exc
 
-    def finish(self) -> AssistantMessage:
+    async def finish(self) -> AssistantMessage:
         if not self.saw_message_stop or not self.saw_stop_reason:
             raise invalid_response("Claude stream ended without a terminal stop reason")
         if any(not state.closed for state in self.states.values()):
@@ -291,46 +264,17 @@ class AnthropicStreamAccumulator:
             for index in sorted(self.states)
             if (block := self._content_block(self.states[index])) is not None
         ]
-        if not blocks:
-            if stop_reason is StopReason.CONTEXT_OVERFLOW:
-                return AssistantMessage(
-                    protocol=self.protocol,
-                    model=self.model,
-                    content=(),
-                    usage=self.usage,
-                    stop_reason=stop_reason,
-                    response_id=self.response_id,
-                    response_model=self.response_model,
-                )
+        if not blocks and stop_reason is not StopReason.CONTEXT_OVERFLOW:
             raise empty_response("Claude stream returned no content")
-        return AssistantMessage(
-            protocol=self.protocol,
-            model=self.model,
-            content=tuple(blocks),
-            usage=self.usage,
-            stop_reason=stop_reason,
-            response_id=self.response_id,
-            response_model=self.response_model,
-        )
+        return self._message(blocks, stop_reason=stop_reason)
 
     async def failure_message(
         self,
-        emit: EventSink,
         *,
         stop_reason: StopReason,
         error_message: str,
     ) -> AssistantMessage:
-        """Close text/thinking blocks and preserve valid partial provider output."""
-
-        for index, state in self.states.items():
-            if state.closed:
-                continue
-            if state.type == "text":
-                await emit(TextEnded(state.text, index))
-                state.closed = True
-            elif state.type in {"thinking", "redacted_thinking"}:
-                await emit(ReasoningEnded(state.thinking, index))
-                state.closed = True
+        """Preserve valid partial provider output."""
 
         blocks: list[AssistantContent] = []
         for index in sorted(self.states):
@@ -340,6 +284,19 @@ class AnthropicStreamAccumulator:
             block = self._content_block(state)
             if block is not None:
                 blocks.append(block)
+        return self._message(
+            blocks,
+            stop_reason=stop_reason,
+            error_message=error_message,
+        )
+
+    def _message(
+        self,
+        blocks: list[AssistantContent],
+        *,
+        stop_reason: StopReason,
+        error_message: str | None = None,
+    ) -> AssistantMessage:
         return AssistantMessage(
             protocol=self.protocol,
             model=self.model,
@@ -366,11 +323,7 @@ class AnthropicStreamAccumulator:
         if state.type == "tool_use":
             if state.tool_call is None:
                 raise invalid_response("Claude tool call did not finish")
-            return ToolCallContent(
-                id=state.tool_call["id"],
-                name=state.tool_call["name"],
-                arguments=state.tool_call["arguments"],
-            )
+            return tool_call_content(state.tool_call)
         return None
 
 

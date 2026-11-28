@@ -118,8 +118,7 @@ class DreamAgentRunner(DreamAgentPort):
             runtime=runtime,
             llm_client=self.llm_client,
             system_prompt=(
-                f"{settings.prompt_profile.global_prompt}\n\n"
-                f"{dream_settings.prompt}"
+                f"{settings.prompt_profile.global_prompt}\n\n{dream_settings.prompt}"
             ),
             tool_registry=registry,
             label="Dream",

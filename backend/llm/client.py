@@ -22,8 +22,7 @@ from backend.llm.events import (
     AssistantMessageEventStream,
     Completed,
     Failed,
-    ReasoningDelta,
-    TextDelta,
+    consume_stream,
 )
 from backend.llm.provider_config import ModelProviderConfig
 from backend.llm.providers.http import _query_items, _validate_api_key
@@ -174,16 +173,8 @@ class LLMClient:
             provider_config=provider_config,
             abort_signal=abort_signal,
         )
-        async for event in stream:
-            if isinstance(event, TextDelta) and on_text_delta is not None:
-                await on_text_delta(event.delta)
-            elif isinstance(event, ReasoningDelta) and on_reasoning_delta is not None:
-                await on_reasoning_delta(event.delta)
-            elif isinstance(event, Completed):
-                return chat_response_from_assistant(event.message)
-            elif isinstance(event, Failed):
-                raise event.error
-        raise RuntimeError("LLM stream ended without a terminal event")
+        message = await consume_stream(stream, on_text_delta, on_reasoning_delta)
+        return chat_response_from_assistant(message)
 
     async def generate_text(
         self,

@@ -56,19 +56,17 @@ class SettingsService:
         return to_settings_dto(await self._load_settings())
 
     async def get_stock_api_settings(self) -> StockApiSettingsDTO:
-        return to_stock_api_settings_dto(await self._load_settings())
+        return to_stock_api_settings_dto()
 
     async def update_settings(self, command: UpdateSettingsCommand) -> AppSettingsDTO:
-        visible = await self._settings_repo.get()
+        current = await self._load_settings()
         if (
             command.expected_revision is not None
-            and visible is not None
-            and command.expected_revision != visible.revision
+            and command.expected_revision != current.revision
         ):
             raise ConfigurationConflictError(
-                "app_settings", command.expected_revision, visible.revision
+                "app_settings", command.expected_revision, current.revision
             )
-        current = await self._load_settings()
         mx_api_key = (
             _normalized_mx_api_key(command.mx_api_key)
             if command.provided("mx_api_key")

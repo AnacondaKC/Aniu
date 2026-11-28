@@ -60,22 +60,6 @@ class ModelProtocolDriver(Protocol):
         retry_policy: RetryPolicy,
     ) -> AssistantMessage: ...
 
-    def build_text_request(
-        self,
-        *,
-        base_url: str = "",
-        api_key: str,
-        model: str,
-        system_prompt: str | None,
-        user_prompt: str,
-        temperature: float,
-        top_p: float,
-        max_output_tokens: int,
-        provider_config: ModelProviderConfig = ModelProviderConfig(),
-    ) -> dict[str, object]: ...
-
-    def parse_text_response(self, payload: dict[str, object]) -> str: ...
-
 
 __all__ = [
     "DriverRequest",

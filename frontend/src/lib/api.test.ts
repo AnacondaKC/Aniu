@@ -10,7 +10,6 @@ beforeEach(() => {
   setAuthSession({
     authenticated: false,
     identityInitialized: false,
-    username: null,
     csrfToken: null,
   });
 });
@@ -63,11 +62,8 @@ describe("OpenAPI API client behavior", () => {
       name: "ApiConflictError",
       message: "model channel was modified by another request",
       status: 409,
-      resource: "model_profile",
       expectedRevision: 4,
       actualRevision: 5,
-      requestId: "req-conflict",
-      payload: conflict,
     });
     await request.catch((error: unknown) => {
       expect(isApiConflictError(error)).toBe(true);
@@ -103,7 +99,6 @@ describe("OpenAPI API client behavior", () => {
       Response.json({
         authenticated: true,
         identity_initialized: true,
-        username: "aniu",
         csrf_token: "next-token",
       }),
     );
@@ -111,7 +106,6 @@ describe("OpenAPI API client behavior", () => {
 
     await expect(login("secret-token")).resolves.toMatchObject({
       authenticated: true,
-      username: "aniu",
       csrfToken: "next-token",
     });
     expect(await mockedRequest(fetchMock).json()).toEqual({ token: "secret-token" });
@@ -121,7 +115,6 @@ describe("OpenAPI API client behavior", () => {
     window.history.replaceState({}, "", "/login");
     setAuthSession({
       authenticated: true,
-      username: "aniu",
       csrfToken: "stale-token",
     });
     globalThis.fetch = vi
@@ -136,7 +129,6 @@ describe("OpenAPI API client behavior", () => {
     expect(getAuthSession()).toMatchObject({
       authenticated: false,
       identityInitialized: true,
-      username: null,
       csrfToken: null,
     });
   });

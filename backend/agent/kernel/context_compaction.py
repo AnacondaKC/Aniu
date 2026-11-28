@@ -125,12 +125,12 @@ async def compact_context_messages(
         message for message in (system_message, user_message) if message is not None
     ]
     if estimate_context(pinned) >= config.token_budget:
-        raise ContextBudgetError(
+        raise ContextBudgetExceededError(
             "active system prompt and user request exceed the context budget"
         )
 
     if not history:
-        raise ContextBudgetError(
+        raise ContextBudgetExceededError(
             "agent context exceeds the budget and has no history to compact"
         )
 
@@ -178,7 +178,9 @@ async def compact_context_messages(
             estimate_context=estimate_context,
         )
     if candidate is None:
-        raise ContextBudgetError("agent context exceeds the budget after compaction")
+        raise ContextBudgetExceededError(
+            "agent context exceeds the budget after compaction"
+        )
 
     summary, compacted, compacted_tokens = candidate
     retained_messages = [*retained]
@@ -220,7 +222,7 @@ async def compact_user_prompt(
 
     payload = user_prompt[len(preserve_prefix) :]
     if not payload.strip():
-        raise ContextBudgetError(
+        raise ContextBudgetExceededError(
             "active system prompt and stage instruction exceed the context budget"
         )
 
@@ -241,7 +243,7 @@ async def compact_user_prompt(
     )
     available_summary_tokens = config.token_budget - wrapper_tokens
     if available_summary_tokens < 1:
-        raise ContextBudgetError(
+        raise ContextBudgetExceededError(
             "stage instruction leaves no room for a compacted input payload"
         )
 
@@ -274,19 +276,7 @@ async def compact_user_prompt(
             max_output_tokens=output_cap,
         )
 
-    raise ContextBudgetError("stage input exceeds the budget after compaction")
-
-
-class ContextBudgetError(ContextBudgetExceededError):
-    """Raised when a transcript cannot be made safe for a provider request."""
-
-
-def is_compaction_summary(message: ChatMessage) -> bool:
-    return is_compaction_summary_message(message)
-
-
-def _summary_text(message: ChatMessage) -> str:
-    return compaction_summary_text(message)
+    raise ContextBudgetExceededError("stage input exceeds the budget after compaction")
 
 
 def _split_transcript(
@@ -298,7 +288,8 @@ def _split_transcript(
         (
             message
             for message in reversed(messages)
-            if message.get("role") == "user" and not is_compaction_summary(message)
+            if message.get("role") == "user"
+            and not is_compaction_summary_message(message)
         ),
         None,
     )
@@ -306,8 +297,8 @@ def _split_transcript(
     for message in messages:
         if message.get("role") == "system" and system_message is None:
             system_message = message
-        elif is_compaction_summary(message):
-            previous_summary = _summary_text(message)
+        elif is_compaction_summary_message(message):
+            previous_summary = compaction_summary_text(message)
         elif message is not user_message:
             history.append(message)
     return system_message, user_message, previous_summary, history
@@ -398,7 +389,7 @@ async def _compact_candidate(
                 summary_input_token_estimator=summary_input_token_estimator,
                 max_output_tokens=output_cap,
             )
-        except ContextBudgetError:
+        except ContextBudgetExceededError:
             if output_cap <= 1:
                 raise
             output_cap = max(1, output_cap // 2)
@@ -430,7 +421,9 @@ async def _summarize_messages(
 ) -> str:
     entries = _serialize_conversation_entries(messages)
     if not entries:
-        raise ContextBudgetError("context summarization has no serializable content")
+        raise ContextBudgetExceededError(
+            "context summarization has no serializable content"
+        )
     return await _summarize_entries(
         entries,
         previous_summary=previous_summary,
@@ -475,8 +468,8 @@ async def _summarize_entries(
 
     # A persisted summary can come from an older model/configuration. Fold it
     # back into the chunk stream when it no longer fits alongside new history.
-    if summary is not None and not _summary_prompt_fits(
-        [],
+    if summary is not None and not _summary_text_fits(
+        "",
         previous_summary=summary,
         input_budget=input_budget,
         summary_input_token_estimator=summary_input_token_estimator,
@@ -492,11 +485,6 @@ async def _summarize_entries(
             summary_input_token_estimator=summary_input_token_estimator,
         )
         prompt = _build_summary_prompt_from_text("\n\n".join(chunk), summary)
-        if (
-            summary_input_token_estimator(SUMMARIZATION_SYSTEM_PROMPT, prompt)
-            > input_budget
-        ):
-            raise ContextBudgetError("context summarization prompt exceeds its budget")
         summary = (
             await summary_generator(
                 SUMMARIZATION_SYSTEM_PROMPT,
@@ -505,10 +493,12 @@ async def _summarize_entries(
             )
         ).strip()
         if not summary:
-            raise ContextBudgetError("context summarization returned empty content")
+            raise ContextBudgetExceededError(
+                "context summarization returned empty content"
+            )
 
     if summary is None:
-        raise ContextBudgetError("context summarization has no content")
+        raise ContextBudgetExceededError("context summarization has no content")
     return summary
 
 
@@ -521,14 +511,20 @@ def _take_summary_chunk(
 ) -> tuple[list[str], list[str]]:
     remaining = list(entries)
     chunk: list[str] = []
+    # Track the joined text so each fit check reuses the previous prompt prefix
+    # instead of rebuilding and re-joining the whole chunk every iteration.
+    chunk_text = ""
     while remaining:
-        candidate = [*chunk, remaining[0]]
-        if _summary_prompt_fits(
-            candidate,
+        candidate_text = (
+            f"{chunk_text}\n\n{remaining[0]}" if chunk_text else remaining[0]
+        )
+        if _summary_text_fits(
+            candidate_text,
             previous_summary=previous_summary,
             input_budget=input_budget,
             summary_input_token_estimator=summary_input_token_estimator,
         ):
+            chunk_text = candidate_text
             chunk.append(remaining.pop(0))
             continue
         if chunk:
@@ -546,7 +542,7 @@ def _take_summary_chunk(
             remaining.pop(0)
         break
     if not chunk:
-        raise ContextBudgetError(
+        raise ContextBudgetExceededError(
             "context summarization prompt has no room for source text"
         )
     return chunk, remaining
@@ -565,8 +561,8 @@ def _split_summary_entry(
     while low <= high:
         midpoint = (low + high) // 2
         prefix = entry[:midpoint]
-        if _summary_prompt_fits(
-            [prefix],
+        if _summary_text_fits(
+            prefix,
             previous_summary=previous_summary,
             input_budget=input_budget,
             summary_input_token_estimator=summary_input_token_estimator,
@@ -576,20 +572,20 @@ def _split_summary_entry(
         else:
             high = midpoint - 1
     if best < 1:
-        raise ContextBudgetError(
+        raise ContextBudgetExceededError(
             "context summarization prompt has no room for source text"
         )
     return entry[:best], entry[best:]
 
 
-def _summary_prompt_fits(
-    entries: list[str],
+def _summary_text_fits(
+    conversation: str,
     *,
     previous_summary: str | None,
     input_budget: int,
     summary_input_token_estimator: SummaryInputTokenEstimator,
 ) -> bool:
-    prompt = _build_summary_prompt_from_text("\n\n".join(entries), previous_summary)
+    prompt = _build_summary_prompt_from_text(conversation, previous_summary)
     return (
         summary_input_token_estimator(SUMMARIZATION_SYSTEM_PROMPT, prompt)
         <= input_budget
@@ -608,15 +604,6 @@ def _default_summary_input_token_estimator(
     )
 
 
-def _build_summary_prompt(
-    messages: list[ChatMessage], previous_summary: str | None
-) -> str:
-    return _build_summary_prompt_from_text(
-        _serialize_conversation(messages),
-        previous_summary,
-    )
-
-
 def _build_summary_prompt_from_text(
     conversation: str,
     previous_summary: str | None,
@@ -626,10 +613,6 @@ def _build_summary_prompt_from_text(
         parts.extend(["<previous-summary>", previous_summary, "</previous-summary>"])
     parts.append(UPDATE_SUMMARY_FORMAT if previous_summary else SUMMARY_FORMAT)
     return "\n\n".join(parts)
-
-
-def _serialize_conversation(messages: list[ChatMessage]) -> str:
-    return "\n\n".join(_serialize_conversation_entries(messages))
 
 
 def _serialize_conversation_entries(messages: list[ChatMessage]) -> list[str]:

@@ -5,8 +5,6 @@ import remarkGfm from "remark-gfm";
 import {
   ActivityIcon,
   ArchiveIcon,
-  ChevronLeftIcon,
-  ChevronRightIcon,
   ClockIcon,
   MoonStarIcon,
   PlayIcon,
@@ -18,7 +16,9 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { PaginationFooter } from "@/components/pagination-footer";
 import { QueryErrorState, QueryLoadingState } from "@/components/query-state";
+import { StaleDataNotice } from "@/components/stale-data-notice";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -109,18 +109,19 @@ const dreamStatusMeta: Record<MemoryDream["status"], { label: string; className:
   },
 };
 
+const TIMESTAMP_FORMATTER = new Intl.DateTimeFormat("zh-CN", {
+  dateStyle: "short",
+  timeStyle: "short",
+});
+const DATE_FORMATTER = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium" });
+
 function formatTimestamp(value: string) {
-  return new Intl.DateTimeFormat("zh-CN", {
-    dateStyle: "short",
-    timeStyle: "short",
-  }).format(new Date(value));
+  return TIMESTAMP_FORMATTER.format(new Date(value));
 }
 
 function formatDate(value: string) {
   const [year = 0, month = 1, day = 1] = value.split("-").map(Number);
-  return new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium" }).format(
-    new Date(year, month - 1, day),
-  );
+  return DATE_FORMATTER.format(new Date(year, month - 1, day));
 }
 
 function parseActivityTaskId(value: string): number | undefined {
@@ -520,7 +521,7 @@ export function MemoryOverviewPage() {
                   onPageChange={setDreamPage}
                   onView={(dream) => setSelectedDreamId(dream.task_id)}
                   onDelete={(dream) => setDeletingDream(dream)}
-                  deletingTaskId={deleteDreamMutation.isPending ? deletingDream?.task_id : null}
+                  deletePending={deleteDreamMutation.isPending}
                 />
               )}
             </CardContent>
@@ -815,14 +816,7 @@ export function MemoryOverviewPage() {
         ) : null}
       </Dialog>
 
-      {refreshError ? (
-        <div
-          role="alert"
-          className="rounded-md border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-800"
-        >
-          正在显示上次成功加载的数据；后台刷新失败：{getErrorMessage(refreshError)}
-        </div>
-      ) : null}
+      {refreshError ? <StaleDataNotice resource="数据" error={refreshError} /> : null}
     </div>
   );
 }
@@ -835,7 +829,7 @@ function DreamList({
   onPageChange,
   onView,
   onDelete,
-  deletingTaskId,
+  deletePending,
 }: {
   items: MemoryDream[];
   total: number;
@@ -844,17 +838,16 @@ function DreamList({
   onPageChange: (page: number) => void;
   onView: (dream: MemoryDream) => void;
   onDelete: (dream: MemoryDream) => void;
-  deletingTaskId: number | null | undefined;
+  deletePending: boolean;
 }) {
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
   const currentPage = Math.min(page, totalPages);
-  const pageItems = items;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="min-h-0 min-w-0 flex-1 overflow-auto pr-1">
         <ul className="space-y-2">
-          {pageItems.map((dream) => {
+          {items.map((dream) => {
             const summary = dream.result ?? dream.failure_reason ?? "尚未执行整理";
             const isFailed = dream.status === "failed";
             return (
@@ -902,7 +895,7 @@ function DreamList({
                     variant="outline"
                     size="sm"
                     className="text-destructive hover:text-destructive"
-                    disabled={deletingTaskId !== null && deletingTaskId !== undefined}
+                    disabled={deletePending}
                     onClick={() => onDelete(dream)}
                   >
                     <Trash2Icon className="size-4" />
@@ -915,35 +908,7 @@ function DreamList({
         </ul>
       </div>
       {totalPages > 1 ? (
-        <div className="border-border/60 flex items-center justify-between border-t px-1 py-2">
-          <p className="text-muted-foreground text-xs tabular-nums">
-            第 {currentPage.toLocaleString("zh-CN")} / {totalPages.toLocaleString("zh-CN")} 页
-          </p>
-          <div className="flex items-center gap-1">
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              title="上一页"
-              aria-label="上一页"
-              disabled={currentPage <= 1}
-              onClick={() => onPageChange(Math.max(1, currentPage - 1))}
-            >
-              <ChevronLeftIcon className="size-4" />
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              title="下一页"
-              aria-label="下一页"
-              disabled={currentPage >= totalPages}
-              onClick={() => onPageChange(Math.min(totalPages, currentPage + 1))}
-            >
-              <ChevronRightIcon className="size-4" />
-            </Button>
-          </div>
-        </div>
+        <PaginationFooter page={currentPage} totalPages={totalPages} onPageChange={onPageChange} />
       ) : null}
     </div>
   );
@@ -1185,35 +1150,7 @@ function MemoryList({
         </ul>
       </div>
       {totalPages > 1 ? (
-        <div className="border-border/60 flex items-center justify-between border-t px-1 py-2">
-          <p className="text-muted-foreground text-xs tabular-nums">
-            第 {currentPage.toLocaleString("zh-CN")} / {totalPages.toLocaleString("zh-CN")} 页
-          </p>
-          <div className="flex items-center gap-1">
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              title="上一页"
-              aria-label="上一页"
-              disabled={currentPage <= 1}
-              onClick={() => onPageChange(Math.max(1, currentPage - 1))}
-            >
-              <ChevronLeftIcon className="size-4" />
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              title="下一页"
-              aria-label="下一页"
-              disabled={currentPage >= totalPages}
-              onClick={() => onPageChange(Math.min(totalPages, currentPage + 1))}
-            >
-              <ChevronRightIcon className="size-4" />
-            </Button>
-          </div>
-        </div>
+        <PaginationFooter page={currentPage} totalPages={totalPages} onPageChange={onPageChange} />
       ) : null}
     </div>
   );
@@ -1338,7 +1275,6 @@ function ActivityTable({
 }) {
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
   const currentPage = Math.min(page, totalPages);
-  const pageItems = activities;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -1364,7 +1300,7 @@ function ActivityTable({
             </tr>
           </thead>
           <tbody className="[&_tr:last-child]:border-0">
-            {pageItems.map((activity) => (
+            {activities.map((activity) => (
               <tr key={activity.id} className="hover:bg-muted/50 border-b transition-colors">
                 <td className="text-muted-foreground w-32 px-2 py-3.5 text-center align-middle tabular-nums">
                   {formatMonthDayTime(activity.created_at)}
@@ -1403,35 +1339,7 @@ function ActivityTable({
         </table>
       </div>
       {totalPages > 1 ? (
-        <div className="border-border/60 flex items-center justify-between border-t px-1 py-2">
-          <p className="text-muted-foreground text-xs tabular-nums">
-            第 {currentPage.toLocaleString("zh-CN")} / {totalPages.toLocaleString("zh-CN")} 页
-          </p>
-          <div className="flex items-center gap-1">
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              title="上一页"
-              aria-label="上一页"
-              disabled={currentPage <= 1}
-              onClick={() => onPageChange(Math.max(1, currentPage - 1))}
-            >
-              <ChevronLeftIcon className="size-4" />
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              title="下一页"
-              aria-label="下一页"
-              disabled={currentPage >= totalPages}
-              onClick={() => onPageChange(Math.min(totalPages, currentPage + 1))}
-            >
-              <ChevronRightIcon className="size-4" />
-            </Button>
-          </div>
-        </div>
+        <PaginationFooter page={currentPage} totalPages={totalPages} onPageChange={onPageChange} />
       ) : null}
     </div>
   );

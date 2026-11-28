@@ -5,7 +5,6 @@ from backend.stock_api.models import (
     StockApiCall,
     StockApiCallLogger,
     active_exception_message,
-    dataframe_payload,
     emit_stock_api_call_log,
     json_safe,
 )
@@ -29,7 +28,6 @@ __all__ = [
     "StockApiCall",
     "StockApiCallLogger",
     "active_exception_message",
-    "dataframe_payload",
     "emit_stock_api_call_log",
     "json_safe",
 ]

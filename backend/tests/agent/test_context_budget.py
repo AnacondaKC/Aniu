@@ -2,13 +2,7 @@
 
 from __future__ import annotations
 
-import pytest
-
-from backend.agent.kernel.context_budget import (
-    ContextBudgetConfig,
-    ContextBudgetExceededError,
-    ensure_context_budget,
-)
+from backend.agent.kernel.context_budget import ContextBudgetConfig
 from backend.agent.kernel.runtime_config import LlmRuntimeConfig
 from backend.llm import (
     ModelProtocol,
@@ -16,41 +10,6 @@ from backend.llm import (
     estimate_messages_tokens,
     estimate_provider_request_tokens,
 )
-
-
-def test_complete_tool_result_is_preserved_when_context_fits() -> None:
-    tool_content = "字" * 50_000
-    messages = [
-        {"role": "system", "content": "system"},
-        {"role": "user", "content": "task"},
-        {"role": "tool", "content": tool_content, "tool_call_id": "1"},
-    ]
-
-    fitted = ensure_context_budget(
-        messages,
-        config=ContextBudgetConfig(context_window_tokens=128_000),
-    )
-
-    assert fitted is messages
-    assert fitted[2]["content"] == tool_content
-    assert estimate_messages_tokens(fitted) <= int(128_000 * 0.8)
-
-
-def test_context_budget_fails_without_truncating_messages() -> None:
-    tool_content = "t" * 20_000
-    messages = [
-        {"role": "system", "content": "s" * 20_000},
-        {"role": "user", "content": "u" * 20_000},
-        {"role": "tool", "content": tool_content, "tool_call_id": "1"},
-    ]
-
-    with pytest.raises(ContextBudgetExceededError, match="were not truncated"):
-        ensure_context_budget(
-            messages,
-            config=ContextBudgetConfig(context_window_tokens=1_000),
-        )
-
-    assert messages[2]["content"] == tool_content
 
 
 def test_reasoning_and_structured_content_are_counted() -> None:

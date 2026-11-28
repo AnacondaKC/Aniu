@@ -5,7 +5,7 @@ from backend.business.settings.dto import to_settings_dto, to_stock_api_settings
 def test_settings_dtos_expose_mx_configuration_and_data_catalog() -> None:
     settings = AppSettings(mx_api_key="mx-secret-7890")
     app_dto = to_settings_dto(settings)
-    stock_api_dto = to_stock_api_settings_dto(settings)
+    stock_api_dto = to_stock_api_settings_dto()
 
     assert app_dto.mx.api_key_configured is True
     assert app_dto.mx.api_key_last_four == "7890"

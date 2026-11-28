@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
+from backend.business.stock_api_logs.models import StockApiToolCall
 from backend.infra.repositories.stock_api_call_log_repo import (
-    StockApiCallLogRecord,
     StockApiCallLogRepository,
 )
 
@@ -14,7 +14,7 @@ from backend.infra.repositories.stock_api_call_log_repo import (
 async def test_public_tool_call_log_is_persisted_and_filterable(session) -> None:
     repository = StockApiCallLogRepository(session)
     await repository.append(
-        StockApiCallLogRecord(
+        StockApiToolCall(
             tool_source="public",
             tool_id="stock_quote",
             parameters={"symbols": ["600519.SH"]},

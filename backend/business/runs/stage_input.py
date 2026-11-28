@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from copy import deepcopy
 
 from backend.business.runs.execution import RunReport
 from backend.business.shared.serialization import serialize_context
@@ -37,7 +36,8 @@ def _reasoning_segments(report: RunReport) -> list[str]:
 
 
 def _tool_record(activity: dict[str, object]) -> dict[str, object]:
-    record = deepcopy(activity)
+    # Shallow copy: truncation only replaces whole ``content``/``details`` values.
+    record = dict(activity)
     # ``result`` duplicates ``content`` in successful activity records.
     record.pop("result", None)
     record.pop("stage_name", None)
@@ -75,9 +75,7 @@ def _truncate_tool_content(record: dict[str, object], limit: int) -> None:
     details = record.get("details")
     if isinstance(details, dict):
         record["details"] = {
-            key: value
-            for key, value in details.items()
-            if key in {"stock_api_calls"}
+            key: value for key, value in details.items() if key in {"stock_api_calls"}
         }
 
 
@@ -115,10 +113,8 @@ def build_summary_stage_payload(
         {"index": index, "content": text}
         for index, text in enumerate(_reasoning_segments(report), start=1)
     ]
-    original_tools = [_tool_record(dict(item)) for item in report.tool_activity]
-    required_tools = [
-        item for item in original_tools if _is_required_tool_record(item)
-    ]
+    original_tools = [_tool_record(item) for item in report.tool_activity]
+    required_tools = [item for item in original_tools if _is_required_tool_record(item)]
     required_payload = _payload(report, [], required_tools)
     if not fits(required_payload):
         raise SummaryEvidenceTooLargeError(
@@ -131,7 +127,7 @@ def build_summary_stage_payload(
     tools = original_tools
     excerpt_limit = _DEFAULT_TOOL_EXCERPT_CHARS
     while True:
-        tools = deepcopy(original_tools)
+        tools = [dict(record) for record in original_tools]
         for record in tools:
             if not _is_required_tool_record(record):
                 _truncate_tool_content(record, excerpt_limit)

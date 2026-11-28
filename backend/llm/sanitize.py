@@ -20,7 +20,11 @@ type SanitizedJsonValue = (
 def sanitize_unicode(value: str) -> str:
     """Replace only unpaired UTF-16 surrogates, preserving valid characters."""
 
-    return value.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return value.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+    return value
 
 
 def sanitize_json(value: object) -> SanitizedJsonValue:

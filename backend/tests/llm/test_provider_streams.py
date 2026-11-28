@@ -14,12 +14,8 @@ from backend.llm import (
     LLMErrorCode,
     ModelProtocol,
     ReasoningDelta,
-    ReasoningEnded,
-    ReasoningStarted,
     StopReason,
     TextDelta,
-    TextEnded,
-    TextStarted,
     ThinkingContent,
     is_error_retryable,
 )
@@ -62,7 +58,7 @@ async def test_openai_sdk_parses_multiline_sse_data_event() -> None:
 
 
 @pytest.mark.asyncio
-async def test_openai_failure_preserves_partial_text_and_closes_block() -> None:
+async def test_openai_failure_preserves_partial_text() -> None:
     chunk = {
         "id": "chatcmpl-test",
         "object": "chat.completion.chunk",
@@ -98,9 +94,7 @@ async def test_openai_failure_preserves_partial_text_and_closes_block() -> None:
         )
     ]
 
-    assert TextStarted(0) in events
     assert TextDelta("partial", 0) in events
-    assert TextEnded("partial", 0) in events
     terminal = events[-1]
     assert isinstance(terminal, Failed)
     assert terminal.message.text == "partial"
@@ -179,9 +173,7 @@ async def test_anthropic_stream_preserves_thinking_signature() -> None:
         )
     ]
 
-    assert ReasoningStarted(0) in stream_events
     assert ReasoningDelta("inspect risk", 0) in stream_events
-    assert ReasoningEnded("inspect risk", 0) in stream_events
     assert TextDelta("answer", 1) in stream_events
     terminal = stream_events[-1]
     assert isinstance(terminal, Completed)
@@ -249,15 +241,13 @@ async def test_anthropic_stream_error_becomes_typed_failed_event() -> None:
     assert isinstance(terminal, Failed)
     assert terminal.message.stop_reason is StopReason.ERROR
     assert terminal.message.text == "partial"
-    assert TextEnded("partial", 0) in events
-    assert events.index(TextEnded("partial", 0)) < len(events) - 1
     assert getattr(terminal.error, "error_code") is LLMErrorCode.PROVIDER_5XX
     assert is_error_retryable(terminal.error) is False
     await client.aclose()
 
 
 @pytest.mark.asyncio
-async def test_openai_buffers_tool_arguments_until_tool_start_event() -> None:
+async def test_openai_buffers_tool_arguments_arriving_before_tool_name() -> None:
     chunks = [
         {
             "id": "chatcmpl-test",
@@ -322,8 +312,6 @@ async def test_openai_buffers_tool_arguments_until_tool_start_event() -> None:
         )
     ]
 
-    event_types = [type(event).__name__ for event in events]
-    assert event_types.index("ToolCallStarted") < event_types.index("ToolCallDelta")
     terminal = events[-1]
     assert isinstance(terminal, Completed)
     assert terminal.message.tool_calls[0]["arguments"] == {"q": "risk"}

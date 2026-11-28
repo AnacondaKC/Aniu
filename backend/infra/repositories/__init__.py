@@ -11,10 +11,7 @@ from backend.infra.repositories.schedule_repo import ScheduleRepository
 from backend.infra.repositories.secret_store_repo import SecretStoreRepository
 from backend.infra.repositories.selected_model_repo import SelectedModelRepository
 from backend.infra.repositories.settings_repo import SettingsRepository
-from backend.infra.repositories.stock_api_call_log_repo import (
-    StockApiCallLogRecord,
-    StockApiCallLogRepository,
-)
+from backend.infra.repositories.stock_api_call_log_repo import StockApiCallLogRepository
 
 __all__ = [
     "AccountCacheRepository",
@@ -29,6 +26,5 @@ __all__ = [
     "SecretStoreRepository",
     "SelectedModelRepository",
     "SettingsRepository",
-    "StockApiCallLogRecord",
     "StockApiCallLogRepository",
 ]

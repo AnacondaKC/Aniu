@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from datetime import UTC, datetime
 
 from sqlalchemy import delete, select
@@ -46,7 +47,7 @@ class SecretStoreRepository:
     ) -> None:
         normalized = None if value is None else str(value).strip()
         if not normalized:
-            await self.delete_secret(namespace, owner_id, name)
+            await self._delete_secret(namespace, owner_id, name)
             return
         model = await self._get_model(namespace, owner_id, name)
         encrypted = self._secret_codec.encrypt(normalized)
@@ -69,7 +70,7 @@ class SecretStoreRepository:
             model.updated_at = now
         await self._session.flush()
 
-    async def delete_secret(
+    async def _delete_secret(
         self,
         namespace: str,
         owner_id: str,
@@ -96,15 +97,15 @@ class SecretStoreRepository:
     async def value_map(
         self,
         namespace: str,
-        owner_id: str | None = None,
+        owner_ids: Collection[str] | None = None,
         *,
         ignore_invalid: bool = True,
     ) -> dict[str, dict[str, str]]:
         statement = select(SecretStoreModel).where(
             SecretStoreModel.namespace == namespace
         )
-        if owner_id is not None:
-            statement = statement.where(SecretStoreModel.owner_id == owner_id)
+        if owner_ids is not None:
+            statement = statement.where(SecretStoreModel.owner_id.in_(owner_ids))
         rows = list((await self._session.scalars(statement)).all())
         values: dict[str, dict[str, str]] = {}
         for row in rows:
@@ -117,27 +118,6 @@ class SecretStoreRepository:
                     raise
                 continue
         return values
-
-    async def rotate_all(self, *, key_version: str) -> int:
-        """Re-encrypt every row with the codec's active key.
-
-        Configure the former key in ``ANIU_MASTER_SECRET_KEY_PREVIOUS`` while
-        this runs. The enclosing unit of work decides whether to commit, making
-        rotation atomic with respect to the database transaction.
-        """
-
-        normalized_version = key_version.strip()
-        if not normalized_version:
-            raise ValueError("key_version must not be empty")
-        rows = list((await self._session.scalars(select(SecretStoreModel))).all())
-        now = datetime.now(tz=UTC).isoformat()
-        for row in rows:
-            plaintext = self._secret_codec.decrypt(row.encrypted_value)
-            row.encrypted_value = self._secret_codec.encrypt(plaintext)
-            row.key_version = normalized_version
-            row.updated_at = now
-        await self._session.flush()
-        return len(rows)
 
     async def _get_model(
         self,

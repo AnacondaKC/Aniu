@@ -1,4 +1,4 @@
-import { Children, isValidElement, memo, useEffect, useRef, type ReactNode } from "react";
+import { Children, isValidElement, memo, type ReactNode } from "react";
 import rehypeRaw from "rehype-raw";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -97,36 +97,6 @@ const markdownComponents = {
   ),
 };
 
-function useStickToBottom<T extends HTMLElement>(dep: unknown) {
-  const ref = useRef<T | null>(null);
-  const isAtBottomRef = useRef(true);
-
-  useEffect(() => {
-    const element = ref.current;
-    if (!element) {
-      return;
-    }
-
-    const handleScroll = () => {
-      const distance = element.scrollHeight - element.scrollTop - element.clientHeight;
-      isAtBottomRef.current = distance < 24;
-    };
-
-    element.addEventListener("scroll", handleScroll, { passive: true });
-    handleScroll();
-    return () => element.removeEventListener("scroll", handleScroll);
-  }, []);
-
-  useEffect(() => {
-    const element = ref.current;
-    if (element && isAtBottomRef.current) {
-      element.scrollTop = element.scrollHeight;
-    }
-  }, [dep]);
-
-  return ref;
-}
-
 const ContentDocument = memo(function ContentDocument({
   content,
   variant,
@@ -158,26 +128,16 @@ const ContentDocument = memo(function ContentDocument({
 export function StreamingContent({
   content,
   streaming,
-  /** When false, content flows in the parent scroller (no nested max-height scrollbar). */
-  scrollable = true,
-  className,
   variant = "report",
   renderMode = "markdown",
 }: {
   content: string;
   streaming: boolean;
-  scrollable?: boolean;
-  className?: string;
   variant?: "report" | "process";
   renderMode?: "markdown" | "html";
 }) {
-  const ref = useStickToBottom<HTMLDivElement>(content);
-
   return (
-    <div
-      ref={scrollable ? ref : undefined}
-      className={cn(scrollable && "max-h-[560px] overflow-auto pe-1", className)}
-    >
+    <div>
       <ContentDocument content={content} variant={variant} renderMode={renderMode} />
       {streaming ? (
         <span className="animate-caret-blink text-primary ms-0.5 inline-block">▌</span>

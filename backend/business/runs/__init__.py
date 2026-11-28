@@ -24,8 +24,6 @@ from backend.business.runs.run_events import (
     StageDegraded,
     StageEntered,
     StageFailed,
-    StageSkipped,
-    TextDelta,
     ToolCallFinished,
     ToolCallStarted,
     TraceEvent,
@@ -40,7 +38,6 @@ from backend.business.runs.state_machine_rules import (
 )
 from backend.business.runs.trace_metrics import (
     metrics_from_trace_payload,
-    run_stage_status_from_trace_payload,
 )
 from backend.business.runs.trace_projection import bound_trace_payload
 from backend.business.runs.trace_reducer import reduce_trace
@@ -72,15 +69,12 @@ __all__ = [
     "can_transition",
     "empty_trace",
     "metrics_from_trace_payload",
-    "run_stage_status_from_trace_payload",
     "reduce_trace",
     "run_id_prefix",
     "StageCompleted",
     "StageDegraded",
     "StageEntered",
     "StageFailed",
-    "StageSkipped",
-    "TextDelta",
     "ToolCallFinished",
     "ToolCallStarted",
 ]

@@ -11,6 +11,7 @@ import {
 import { formatRunDuration, formatTimeWithSeconds } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { RunDetail, TraceStage, TraceStageKey } from "@/lib/api-types";
+import { useNow } from "@/features/runs/hooks/use-now";
 
 import { StageEvents } from "./stage-events";
 import { StageReport } from "./stage-report";
@@ -184,13 +185,11 @@ function StageOutcomeBadge({ stage }: { stage: TraceStage }) {
 export function StageNode({
   run,
   stage,
-  now,
   liveStepDeltaByStepId,
   isStopping = false,
 }: {
   run: RunDetail;
   stage: TraceStage;
-  now: Date;
   liveStepDeltaByStepId: Record<string, string>;
   isStopping?: boolean;
 }) {
@@ -200,6 +199,7 @@ export function StageNode({
     run.trace.current_stage_id === stage.stage_id &&
     stage.status === "running";
 
+  const now = useNow(stage.status === "running");
   const tone = toneFor(stage.status, isCurrent, run.status, isStopping);
   const defaultExpanded = stage.status === "running" || stage.status === "failed";
   const [override, setOverride] = useState<boolean | null>(null);

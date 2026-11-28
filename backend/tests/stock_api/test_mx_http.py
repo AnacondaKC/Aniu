@@ -42,11 +42,11 @@ async def test_mx_http_logs_sanitized_call_metadata() -> None:
             tool_name="query_market_data",
         ) as stock_calls,
     ):
-        result = await client.post_data(
+        envelope = await client.post_envelope(
             "/api/claw/query",
             {"query": "半导体"},
         )
-    assert result == {}
+    assert envelope["data"] == {}
     assert calls[0].source == "run"
     assert stock_calls[0]["provider"] == "mx"
     assert stock_calls[0]["interface_name"] == "金融数据查询"
@@ -69,9 +69,8 @@ async def test_mx_http_accepts_status_zero_success_envelope() -> None:
         ),
     )
 
-    assert await client.post_data("/api/claw/query", {"query": "半导体"}) == {
-        "answer": "ok"
-    }
+    envelope = await client.post_envelope("/api/claw/query", {"query": "半导体"})
+    assert envelope["data"] == {"answer": "ok"}
     await client.aclose()
 
 
@@ -88,10 +87,8 @@ async def test_mx_http_accepts_select_nested_success_code_100() -> None:
         ),
     )
 
-    assert await client.post_data("/api/claw/stock-screen", {"query": "低估值"}) == {
-        "code": 100,
-        "result": [],
-    }
+    envelope = await client.post_envelope("/api/claw/stock-screen", {"query": "低估值"})
+    assert envelope["data"] == {"code": 100, "result": []}
     await client.aclose()
 
 
@@ -182,7 +179,7 @@ async def test_mx_http_logs_simulated_trading_metadata(
     )
 
     with pytest.raises(ServiceIntegrationError, match="操作过于频繁"):
-        await client.post_data("/api/claw/query", {"query": "半导体"})
+        await client.post_envelope("/api/claw/query", {"query": "半导体"})
 
     assert calls[0].status == "failed"
     assert calls[0].error_message == "MX request failed: 操作过于频繁"
@@ -213,9 +210,8 @@ async def test_mx_http_retries_transient_rate_limit_and_returns_success() -> Non
         rate_limit_retries=1,
     )
 
-    assert await client.post_data("/api/claw/query", {"query": "半导体"}) == {
-        "answer": "ok"
-    }
+    envelope = await client.post_envelope("/api/claw/query", {"query": "半导体"})
+    assert envelope["data"] == {"answer": "ok"}
     assert calls == 2
     await client.aclose()
 
@@ -246,7 +242,7 @@ async def test_mx_http_does_not_retry_daily_quota_exhaustion() -> None:
     )
 
     with pytest.raises(ServiceIntegrationError, match="休眠状态"):
-        await client.post_data("/api/claw/query", {"query": "半导体"})
+        await client.post_envelope("/api/claw/query", {"query": "半导体"})
     assert calls == 1
     await client.aclose()
 
@@ -271,7 +267,7 @@ async def test_mx_http_records_cancelled_error_before_reraising() -> None:
     )
 
     with pytest.raises(asyncio.CancelledError):
-        await client.post_data("/api/claw/query", {"query": "半导体"})
+        await client.post_envelope("/api/claw/query", {"query": "半导体"})
 
     assert calls[0].status == "failed"
     assert calls[0].error_message == "request cancelled"
@@ -300,7 +296,9 @@ async def test_mx_http_records_task_cancellation_during_rate_limit_backoff() -> 
         rate_limit_backoff=10,
         rate_limit_retries=1,
     )
-    task = asyncio.create_task(client.post_data("/api/claw/query", {"query": "半导体"}))
+    task = asyncio.create_task(
+        client.post_envelope("/api/claw/query", {"query": "半导体"})
+    )
 
     await response_seen.wait()
     task.cancel()
@@ -367,7 +365,7 @@ async def test_mx_http_preserves_final_rate_limit_detail_and_logs_attempts() -> 
     )
 
     with pytest.raises(ServiceIntegrationError) as raised:
-        await client.post_data("/api/claw/query", {"query": "半导体"})
+        await client.post_envelope("/api/claw/query", {"query": "半导体"})
 
     assert raised.value.status_code == 429
     assert raised.value.error_code.value == "rate_limit"
@@ -406,9 +404,8 @@ async def test_mx_http_logs_each_attempt_before_returning_success() -> None:
         rate_limit_retries=1,
     )
 
-    assert await client.post_data("/api/claw/query", {"query": "半导体"}) == {
-        "answer": "ok"
-    }
+    envelope = await client.post_envelope("/api/claw/query", {"query": "半导体"})
+    assert envelope["data"] == {"answer": "ok"}
     assert [call.status for call in call_logs] == ["failed", "success"]
     assert call_logs[0].error_message == "MX request failed: 请求频率过高"
     await client.aclose()

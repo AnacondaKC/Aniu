@@ -7,7 +7,6 @@ from typing import cast
 import pytest
 
 from backend.agent.errors import AgentErrorCode, AgentIntegrationError
-from backend.agent.kernel.context_budget import ContextBudgetExceededError
 from backend.agent.kernel.runtime_config import LlmRuntimeConfig
 from backend.agent.tools import ToolRegistry
 from backend.business.runs import StrategyRun, StrategySnapshot
@@ -47,10 +46,6 @@ class TradeRequestClient:
 @pytest.mark.asyncio
 async def test_adapter_preserves_context_error_codes() -> None:
     class OverflowHarness:
-        async def prepare_prompt(self, *args: object, **kwargs: object) -> str:
-            del args, kwargs
-            raise ContextBudgetExceededError("context cannot fit")
-
         async def prompt(self, *args: object, **kwargs: object) -> object:
             del args, kwargs
             raise AgentIntegrationError(
@@ -60,10 +55,6 @@ async def test_adapter_preserves_context_error_codes() -> None:
             )
 
     adapter = AgentRunnerAdapter(harness=OverflowHarness(), label="Run")  # type: ignore[arg-type]
-
-    with pytest.raises(ServiceIntegrationError) as prepared:
-        await adapter.prepare_prompt("payload")
-    assert prepared.value.error_code is IntegrationErrorCode.CONTEXT_OVERFLOW
 
     with pytest.raises(ServiceIntegrationError) as prompted:
         await adapter.prompt("payload")

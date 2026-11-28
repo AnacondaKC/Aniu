@@ -9,7 +9,7 @@ from backend.agent.contracts import (
     SessionMutation,
 )
 from backend.agent.events import AgentEventType
-from backend.agent.harness import AgentHarness, TurnSnapshot
+from backend.agent.harness import AgentHarness
 from backend.agent.session import AgentSession
 
 __all__ = [
@@ -22,5 +22,4 @@ __all__ = [
     "CompactionCheckpoint",
     "MessageAppended",
     "SessionMutation",
-    "TurnSnapshot",
 ]

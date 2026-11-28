@@ -1,4 +1,4 @@
-"""Four-stage implementations (research / decision / trade / summary).
+"""Two-stage implementations (Run / Summary).
 
 Import concrete modules directly; this package stays empty to avoid cycles.
 """

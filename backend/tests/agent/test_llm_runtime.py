@@ -668,7 +668,7 @@ async def test_text_call_logs_abort_after_provider_returns(caplog) -> None:
     class AbortAfterResponseClient:
         async def generate_text(self, **kwargs) -> str:
             del kwargs
-            abort_signal.abort("test")
+            abort_signal.abort()
             return "completed but discarded"
 
     context = make_context(with_runtime=True, llm_client=AbortAfterResponseClient())
@@ -697,7 +697,7 @@ async def test_text_call_logs_abort_during_retry_backoff(caplog) -> None:
     class AbortBeforeRetryClient:
         async def generate_text(self, **kwargs) -> str:
             del kwargs
-            abort_signal.abort("test")
+            abort_signal.abort()
             raise AgentIntegrationError("llm request failed: ReadError")
 
     context = make_context(with_runtime=True, llm_client=AbortBeforeRetryClient())
@@ -727,7 +727,7 @@ async def test_chat_call_logs_abort_during_retry_backoff(caplog) -> None:
     class AbortBeforeRetryClient:
         async def chat(self, **kwargs):
             del kwargs
-            abort_signal.abort("test")
+            abort_signal.abort()
             raise AgentIntegrationError("llm request failed: ReadError")
 
     context = make_context(with_runtime=True, llm_client=AbortBeforeRetryClient())

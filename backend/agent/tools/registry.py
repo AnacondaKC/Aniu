@@ -2,33 +2,23 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Protocol
-
-from backend.llm import ToolDefinition
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from backend.llm import AbortSignal
 
 
-class RegisteredTool(Protocol):
-    name: str
-
-    def to_tool_definition(self) -> ToolDefinition: ...
-
-    async def run(self, *args: Any, **kwargs: Any) -> object: ...
-
-
 class ToolRegistry:
-    def __init__(self, host_context: object | None = None) -> None:
-        self._tools: dict[str, RegisteredTool] = {}
-        self.host_context = host_context
+    def __init__(self) -> None:
+        self._tools: dict[str, object] = {}
 
-    def register(self, tool: RegisteredTool) -> None:
-        if tool.name in self._tools:
-            raise ValueError(f"tool already registered: {tool.name}")
-        self._tools[tool.name] = tool
+    def register(self, tool: Any) -> None:
+        name = str(tool.name)
+        if name in self._tools:
+            raise ValueError(f"tool already registered: {name}")
+        self._tools[name] = tool
 
-    def get(self, name: str) -> RegisteredTool:
+    def get(self, name: str) -> Any:
         try:
             return self._tools[name]
         except KeyError as exc:
@@ -37,7 +27,7 @@ class ToolRegistry:
     def list_tool_names(self) -> list[str]:
         return sorted(self._tools)
 
-    def list_tools(self) -> list[RegisteredTool]:
+    def list_tools(self) -> list[Any]:
         return [self._tools[name] for name in self.list_tool_names()]
 
     async def call(self, name: str, *args: Any, **kwargs: Any) -> object:
@@ -57,4 +47,4 @@ class ToolRegistry:
         return await tool.run(*args, **kwargs)
 
 
-__all__ = ["RegisteredTool", "ToolRegistry"]
+__all__ = ["ToolRegistry"]

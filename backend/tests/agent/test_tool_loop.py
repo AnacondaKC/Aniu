@@ -66,6 +66,17 @@ class Registry:
         self.calls.append(name)
         return await self.get(name).run(**kwargs)
 
+    async def call_idempotently(
+        self,
+        name: str,
+        *,
+        tool_call_id: str,
+        abort_signal: object | None,
+        **kwargs,
+    ):
+        del tool_call_id, abort_signal
+        return await self.call(name, **kwargs)
+
 
 def runtime(*, parallel: int = 8) -> LlmRuntimeConfig:
     return LlmRuntimeConfig(
@@ -401,9 +412,7 @@ async def test_loop_continues_past_legacy_round_limit(monkeypatch) -> None:
         if calls <= 21:
             return {
                 "content": None,
-                "tool_calls": [
-                    {"id": f"c{calls}", "name": "search", "arguments": {}}
-                ],
+                "tool_calls": [{"id": f"c{calls}", "name": "search", "arguments": {}}],
             }
         return {"content": "done", "tool_calls": []}
 

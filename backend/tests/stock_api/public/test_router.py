@@ -10,7 +10,6 @@ from typing import cast
 import httpx
 import pytest
 
-import backend.stock_api.public.router as public_router_module
 from backend.business.runs.abort import RunAbortSignal
 from backend.business.shared import RunAbortError
 from backend.business.shared.stock_api_source import stock_api_tool_context
@@ -127,14 +126,16 @@ def _eastmoney_quote(symbol: str) -> dict[str, object]:
 @pytest.mark.asyncio
 async def test_market_breadth_uses_eastmoney_summary_fields() -> None:
     result = await _router(
-        QuoteAdapter({
-            "data": {
-                "diff": [
-                    {"f12": "000001", "f104": 700, "f105": 1500, "f106": 50},
-                    {"f12": "399001", "f104": 800, "f105": 1900, "f106": 100},
-                ]
+        QuoteAdapter(
+            {
+                "data": {
+                    "diff": [
+                        {"f12": "000001", "f104": 700, "f105": 1500, "f106": 50},
+                        {"f12": "399001", "f104": 800, "f105": 1900, "f106": 100},
+                    ]
+                }
             }
-        }),
+        ),
         QuoteAdapter(None),
         QuoteAdapter(None),
     ).execute(MarketBreadthRequest())
@@ -290,92 +291,6 @@ async def test_quote_falls_back_after_semantic_no_data_when_candidate_allows_it(
 
 
 @pytest.mark.asyncio
-async def test_diagnostic_provider_never_uses_a_second_source() -> None:
-    tencent = QuoteAdapter(UpstreamUnavailable("腾讯暂时不可用。"))
-    eastmoney = QuoteAdapter(_eastmoney_quote("600519"))
-    sina = QuoteAdapter(_tencent_quote("600519"))
-
-    with pytest.raises(UpstreamUnavailable):
-        await _router(eastmoney, tencent, sina).execute(
-            QuoteSnapshotRequest(("600519.SH",)),
-            diagnostic_provider="tencent",
-        )
-
-    assert eastmoney.calls == []
-    assert sina.calls == []
-
-
-@pytest.mark.asyncio
-async def test_router_does_not_share_one_request_timeout_with_internal_fallback(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    request_timeout = 0.01
-    monkeypatch.setitem(
-        public_router_module._UPSTREAM_REQUEST_TIMEOUTS, "quote", request_timeout
-    )
-    monkeypatch.setitem(public_router_module._TOTAL_TIMEOUTS, "quote", 0.1)
-
-    @dataclass
-    class RetryingQuoteAdapter:
-        observed_timeouts: list[float] = field(default_factory=list)
-
-        async def quote_snapshot(
-            self,
-            _: QuoteSnapshotRequest,
-            *,
-            timeout_seconds: float,
-            **__: object,
-        ) -> object:
-            self.observed_timeouts.append(timeout_seconds)
-            # Simulate a primary request timing out before a fallback succeeds.
-            await asyncio.sleep(timeout_seconds * 1.5)
-            return _eastmoney_quote("600519")
-
-    eastmoney = RetryingQuoteAdapter()
-    router = PublicStockRouter(
-        PublicProviderAdapters(
-            eastmoney=cast(EastMoneyAdapter, eastmoney),
-            tencent=cast(TencentAdapter, QuoteAdapter(_tencent_quote("600519"))),
-            sina=cast(SinaAdapter, QuoteAdapter(_tencent_quote("600519"))),
-        )
-    )
-
-    result = await router.execute(
-        QuoteSnapshotRequest(("600519.SH",)), diagnostic_provider="eastmoney"
-    )
-
-    assert result["meta"]["source"] == "eastmoney"
-    assert eastmoney.observed_timeouts == [request_timeout]
-
-
-@pytest.mark.asyncio
-async def test_router_still_enforces_the_operation_total_timeout(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setitem(public_router_module._UPSTREAM_REQUEST_TIMEOUTS, "quote", 0.01)
-    monkeypatch.setitem(public_router_module._TOTAL_TIMEOUTS, "quote", 0.03)
-
-    @dataclass
-    class BlockingQuoteAdapter:
-        async def quote_snapshot(self, *_: object, **__: object) -> object:
-            await asyncio.sleep(1)
-            return _eastmoney_quote("600519")
-
-    router = PublicStockRouter(
-        PublicProviderAdapters(
-            eastmoney=cast(EastMoneyAdapter, BlockingQuoteAdapter()),
-            tencent=cast(TencentAdapter, QuoteAdapter(_tencent_quote("600519"))),
-            sina=cast(SinaAdapter, QuoteAdapter(_tencent_quote("600519"))),
-        )
-    )
-
-    with pytest.raises(UpstreamUnavailable, match="公开数据请求超过总超时"):
-        await router.execute(
-            QuoteSnapshotRequest(("600519.SH",)), diagnostic_provider="eastmoney"
-        )
-
-
-@pytest.mark.asyncio
 async def test_running_request_propagates_cancellation_without_fallback() -> None:
     started = asyncio.Event()
 
@@ -412,7 +327,7 @@ async def test_running_request_propagates_cancellation_without_fallback() -> Non
         router.execute(QuoteSnapshotRequest(("600519.SH",)), cancellation_token=signal)
     )
     await started.wait()
-    signal.abort("user requested stop")
+    signal.abort()
 
     with pytest.raises(RunAbortError):
         await task
@@ -506,7 +421,6 @@ def test_index_minute_routes_match_provider_capabilities() -> None:
     )
 
     five_minute = router.candidates_for(IndexKlineRequest("000001.SH", period="5m"))
-    one_minute = router.candidates_for(IndexKlineRequest("000001.SH", period="1m"))
     ranged_minute = router.candidates_for(
         IndexKlineRequest("000001.SH", period="5m", start_date="2026-08-01")
     )
@@ -515,7 +429,6 @@ def test_index_minute_routes_match_provider_capabilities() -> None:
         "sina",
         "eastmoney",
     ]
-    assert [candidate.endpoint for candidate in one_minute] == ["em_index_intraday"]
     assert [candidate.provider for candidate in ranged_minute] == ["eastmoney"]
 
 
@@ -575,7 +488,6 @@ async def test_transport_retries_and_hides_endpoint_from_agent_trace() -> None:
         operation="em_private_endpoint",
         endpoint="private_provider_endpoint",
         url="https://example.test/quote",
-        parameters={"symbol": "600519.SH"},
         headers={},
     )
 

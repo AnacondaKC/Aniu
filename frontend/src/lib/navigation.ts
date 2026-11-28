@@ -102,12 +102,22 @@ export const navigationGroups: NavigationGroup[] = [
   },
 ];
 
+/** True when `pathname` is the route `to` or one of its descendants. */
+export function isRouteActive(pathname: string, to: string) {
+  const target = new URL(to, "https://aniu.local");
+
+  if (target.pathname === "/") {
+    return pathname === "/";
+  }
+
+  return pathname === target.pathname || pathname.startsWith(`${target.pathname}/`);
+}
+
 export function getPageMeta(pathname: string) {
   for (const group of navigationGroups) {
     for (const item of group.items) {
-      const matched = matchNavigationItem(pathname, [item]);
-      if (matched !== null) {
-        return { title: matched.title, description: matched.description };
+      if (isRouteActive(pathname, item.to)) {
+        return { title: item.title, description: item.description };
       }
     }
   }
@@ -116,22 +126,4 @@ export function getPageMeta(pathname: string) {
     title: "Aniu",
     description: "",
   };
-}
-
-function matchNavigationItem(pathname: string, items: NavigationItem[]) {
-  for (const item of items) {
-    const target = new URL(item.to, "https://aniu.local");
-
-    if (target.pathname === "/" && pathname === "/") {
-      return item;
-    }
-
-    if (
-      target.pathname !== "/" &&
-      (pathname === target.pathname || pathname.startsWith(`${target.pathname}/`))
-    ) {
-      return item;
-    }
-  }
-  return null;
 }

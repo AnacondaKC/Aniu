@@ -43,11 +43,6 @@ class RecordingCallbacks:
         assert duration_ms >= 0
         self.completed.append(f"{run_id}:{state_name}")
 
-    async def on_state_skipped(
-        self, run_id: int, state_name: str, summary: str
-    ) -> None:
-        raise AssertionError((run_id, state_name, summary))
-
     async def on_state_degraded(
         self, run_id: int, state_name: str, summary: str
     ) -> None:
@@ -78,10 +73,6 @@ class RecordingCallbacks:
 
 
 class NullRunner:
-    async def prepare_prompt(self, message: str, **kwargs: object) -> str:
-        del message, kwargs
-        raise AssertionError("stage double should not invoke runner")
-
     async def prompt(self, message: str, **kwargs: object) -> object:
         del message, kwargs
         raise AssertionError("stage double should not invoke runner")

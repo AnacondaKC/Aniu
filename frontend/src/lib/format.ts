@@ -2,12 +2,7 @@ import { format } from "date-fns";
 
 const runtimeTextReplacements: Array<[string, string]> = [
   ["run_is_active", "该运行仍在执行中"],
-  ["market session closed before execution", "下单前已收盘，未执行交易"],
-  ["market session closed during execution", "执行过程中已收盘，停止后续交易"],
-  ["could not determine latest price for execution", "无法获取执行所需最新价"],
-  ["execution retries exhausted before full fill", "达到最大重试次数后仍未全部成交"],
   ["strategy run aborted", "运行已中止"],
-  ["manual_stop", "手动停止"],
 ];
 
 const currencyFormatter = new Intl.NumberFormat("zh-CN", {
@@ -93,12 +88,12 @@ export function formatRunDuration(
   return `${seconds}秒`;
 }
 
-export function getErrorMessage(error: unknown) {
-  if (error instanceof Error) {
+export function getErrorMessage(error: unknown, fallback = "发生未知错误") {
+  if (error instanceof Error && error.message) {
     return translateRuntimeText(error.message);
   }
 
-  return "发生未知错误";
+  return fallback;
 }
 
 function translateRuntimeText(value: string) {

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime
+from datetime import datetime
 from time import perf_counter
 
 from backend.business.runs import StrategyRun
@@ -12,15 +12,22 @@ from backend.business.runs.abort_registry import ActiveRunAbortRegistry
 from backend.business.runs.agent_runner import AgentRunnerFactoryPort
 from backend.business.runs.callbacks import RunExecutionCallbacks
 from backend.business.runs.dto import RunDetailDTO, to_run_detail_dto
+from backend.business.runs.failure import SKIP_FAILED_STATE, record_terminal_run
 from backend.business.runs.orchestration import AniuOrchestrator
 from backend.business.runs.ports import RunRepositoryPort
 from backend.business.runs.runtime import RunRuntimeState
 from backend.business.runs.trace_support import (
+    HasSnapshotSubscribers,
     RunSnapshotPublisher,
     RunTraceSupport,
 )
-from backend.business.shared import CommitterPort, RunAbortError, RunNotFoundError
-from backend.business.shared.enums import RunState, RunStatus
+from backend.business.shared import (
+    CommitterPort,
+    RunAbortError,
+    RunNotFoundError,
+    utc_now,
+)
+from backend.business.shared.enums import RunStatus
 from backend.business.shared.stock_api_source import (
     STOCK_API_SOURCE_RUN,
     stock_api_source,
@@ -45,6 +52,7 @@ class RunExecutor:
         abort_registry: ActiveRunAbortRegistry,
         committer: CommitterPort | None = None,
         snapshot_publisher: RunSnapshotPublisher | None = None,
+        has_subscribers: HasSnapshotSubscribers | None = None,
         trace_step_delta_publisher: TraceStepDeltaPublisher | None = None,
         now_provider: NowProvider | None = None,
         market_session_is_open: MarketSessionOpen | None = None,
@@ -55,7 +63,7 @@ class RunExecutor:
         self._execution_fence: ExecutionFence | None = None
         self._agent_runner_factory = agent_runner_factory
         self._abort_registry = abort_registry
-        self._now_provider = now_provider or (lambda: datetime.now(tz=UTC))
+        self._now_provider = now_provider or utc_now
         self._market_session_is_open = market_session_is_open or (lambda _moment: False)
         self._runtime = RunRuntimeState()
         self._execution_callbacks = RunExecutionCallbacks(
@@ -66,6 +74,7 @@ class RunExecutor:
             run_repo=run_repo,
             committer=committer,
             snapshot_publisher=snapshot_publisher,
+            has_subscribers=has_subscribers,
         )
 
     async def execute(self, run_id: int) -> RunDetailDTO:
@@ -75,12 +84,7 @@ class RunExecutor:
         if run.status is not RunStatus.RUNNING:
             return to_run_detail_dto(run)
 
-        self._activate_runtime(run)
-        self._runtime.trace_recorder = self._trace.make_recorder(
-            run,
-            persist_run=self._persist_run,
-        )
-        self._execution_callbacks.bind_runtime(self._runtime)
+        self._begin(run)
         abort_signal = self._abort_registry.activate(run.run_id)
         started_at = perf_counter()
         logger.info(
@@ -175,20 +179,15 @@ class RunExecutor:
             raise RunNotFoundError(run.run_id)
         return to_run_detail_dto(stored)
 
-    async def cancel(self, run_id: int, reason: str) -> None:
+    async def cancel(self, run_id: int) -> None:
         run = await self._run_repo.get_by_id(run_id)
         if run is None:
             raise RunNotFoundError(run_id)
         if run.status is not RunStatus.RUNNING:
             return
-        self._activate_runtime(run)
-        self._runtime.trace_recorder = self._trace.make_recorder(
-            run,
-            persist_run=self._persist_run,
-        )
-        self._execution_callbacks.bind_runtime(self._runtime)
+        self._begin(run)
         signal = self._abort_registry.activate(run_id)
-        signal.abort(reason)
+        signal.abort()
         try:
             await self._record_aborted_run(run, RunAbortError(run_id))
         finally:
@@ -202,15 +201,14 @@ class RunExecutor:
     ) -> None:
         if run.status is not RunStatus.RUNNING:
             return
-        previous_state = run.current_state.value
-        run.abort()
-        await self._persist_run(run)
-        await self._commit()
-        recorder = self._runtime.trace_recorder
-        if recorder is None:
-            return
-        if previous_state != RunState.FAILED.value:
-            await recorder.fail_stage(previous_state, f"运行已中止：{exc}")
+        await record_terminal_run(
+            run,
+            reason=str(exc),
+            recorder=self._runtime.trace_recorder,
+            aborted=True,
+            skip_states=SKIP_FAILED_STATE,
+            persist=self._persist_terminal_run(run),
+        )
 
     async def _record_failed_run(
         self,
@@ -220,28 +218,33 @@ class RunExecutor:
         if run.status is not RunStatus.RUNNING:
             return
         try:
-            previous_state = run.current_state.value
-            failure_reason = str(exc).strip() or type(exc).__name__
-            run.fail(failure_reason)
-            await self._persist_run(run)
-            await self._commit()
-            recorder = self._runtime.trace_recorder
-            if recorder is None:
-                return
-            if previous_state != RunState.FAILED.value:
-                await recorder.fail_stage(previous_state, f"运行失败：{failure_reason}")
+            await record_terminal_run(
+                run,
+                reason=str(exc).strip() or type(exc).__name__,
+                recorder=self._runtime.trace_recorder,
+                aborted=False,
+                skip_states=SKIP_FAILED_STATE,
+                persist=self._persist_terminal_run(run),
+            )
         except Exception:
             logger.exception(
                 "failed to persist run failure state",
                 extra={"run_id": run.run_id},
             )
 
-    async def _persist_run(self, run: StrategyRun) -> StrategyRun:
+    def _persist_terminal_run(self, run: StrategyRun) -> Callable[[], Awaitable[None]]:
+        async def persist() -> None:
+            await self._persist_run(run)
+            await self._commit()
+
+        return persist
+
+    async def _persist_run(self, run: StrategyRun) -> None:
         if self._execution_fence is None:
-            return await self._run_repo.save(run)
+            await self._run_repo.save(run)
+            return
         if not await self._execution_fence(run):
             raise RunAbortError(run.run_id)
-        return run
 
     async def _commit(self) -> None:
         if self._execution_guard is not None:
@@ -259,8 +262,16 @@ class RunExecutor:
 
         self._execution_guard = guard
 
-    def _activate_runtime(self, run: StrategyRun) -> None:
-        self._runtime = RunRuntimeState(active_run=run)
+    def _begin(self, run: StrategyRun) -> None:
+        """Bind the run and its recorder to the runtime before execution."""
+
+        self._runtime = RunRuntimeState(
+            active_run=run,
+            trace_recorder=self._trace.make_recorder(
+                run,
+                persist_run=self._persist_run,
+            ),
+        )
         self._execution_callbacks.bind_runtime(self._runtime)
 
     def _reset_runtime(self) -> None:

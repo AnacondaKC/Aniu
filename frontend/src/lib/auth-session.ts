@@ -3,7 +3,6 @@
 export type AuthSessionState = {
   authenticated: boolean;
   identityInitialized: boolean;
-  username: string | null;
   csrfToken: string | null;
 };
 
@@ -12,7 +11,6 @@ type Listener = () => void;
 let session: AuthSessionState = {
   authenticated: false,
   identityInitialized: false,
-  username: null,
   csrfToken: null,
 };
 
@@ -31,7 +29,6 @@ export function clearAuthSession() {
   session = {
     authenticated: false,
     identityInitialized: session.identityInitialized,
-    username: null,
     csrfToken: null,
   };
   listeners.forEach((listener) => listener());

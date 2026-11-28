@@ -16,11 +16,8 @@ from backend.llm import (
     LLMIntegrationError,
     ModelProtocol,
     StopReason,
-    StreamStarted,
     TextContent,
     TextDelta,
-    TextEnded,
-    TextStarted,
     Usage,
     normalize_chat_response,
 )
@@ -700,12 +697,7 @@ async def test_stream_chat_emits_block_events_and_one_terminal_event() -> None:
         )
     ]
 
-    assert isinstance(events[0], StreamStarted)
-    assert events[1:4] == [
-        TextStarted(0),
-        TextDelta("分析完成", 0),
-        TextEnded("分析完成", 0),
-    ]
+    assert events[0] == TextDelta("分析完成", 0)
     assert isinstance(events[-1], Completed)
     completed = events[-1]
     assert isinstance(completed, Completed)

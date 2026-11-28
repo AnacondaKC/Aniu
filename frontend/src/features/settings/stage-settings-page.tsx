@@ -14,7 +14,7 @@ import {
 
 import { QueryErrorState, QueryLoadingState } from "@/components/query-state";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { CardContent } from "@/components/ui/card";
 import {
   Dialog,
   DialogClose,
@@ -37,6 +37,8 @@ import { Label } from "@/components/ui/label";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { SectionLabel } from "@/features/settings/components/section-label";
+import { modelChannelKeys, settingsKeys } from "@/features/settings/query-keys";
+import { SettingsTabShell } from "@/features/settings/components/settings-tab-shell";
 import {
   downloadConfig,
   listPromptConfigs,
@@ -45,7 +47,6 @@ import {
   type PromptProfileConfig,
 } from "@/features/settings/prompt-configs";
 import { toast } from "sonner";
-import { cn } from "@/lib/utils";
 import {
   DEFAULT_THINKING_EFFORT_VALUE,
   isThinkingEffort,
@@ -53,6 +54,7 @@ import {
   type ThinkingEffort,
 } from "@/lib/thinking-effort";
 import { getSettings, listModelChannels, updateSettings } from "@/lib/api";
+import { getErrorMessage } from "@/lib/format";
 import type { StageSettings, UpdateSettingsPayload } from "@/lib/api-types";
 import { isApiConflictError } from "@/lib/openapi-client";
 
@@ -87,7 +89,7 @@ function stageMetaById(stageId: string) {
   return STAGE_DEFINITIONS.find((stage) => stage.id === stageId);
 }
 
-const SETTINGS_QUERY_KEY = ["settings"] as const;
+const SETTINGS_QUERY_KEY = settingsKeys.all;
 const DEFAULT_DREAM_SCHEDULE_TIME = "00:30";
 const DREAM_SCHEDULE_TIME_PATTERN = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 const GLOBAL_TAB_ID = "Global";
@@ -110,10 +112,6 @@ type GlobalDraft = {
   globalModelId: string;
   globalThinkingEffort: string;
 };
-
-function persistedThinkingEffort(value: string): ThinkingEffort | null {
-  return isThinkingEffort(value) ? value : null;
-}
 
 function stageThinkingEffortValue(stage: StageSettings): string {
   return stage.thinking_effort ?? DEFAULT_THINKING_EFFORT_VALUE;
@@ -158,10 +156,6 @@ function sortStages(stages: StageSettings[]) {
   return [...stages].sort((a, b) => (rank.get(a.stage_id) ?? 99) - (rank.get(b.stage_id) ?? 99));
 }
 
-function errorMessage(error: unknown, fallback: string) {
-  return error instanceof Error && error.message ? error.message : fallback;
-}
-
 /** Configure shared rules separately from the settings owned by each pipeline stage. */
 export function StageSettingsPage() {
   const queryClient = useQueryClient();
@@ -182,7 +176,7 @@ export function StageSettingsPage() {
   const globalDraftGenerationRef = useRef(0);
 
   const settingsQuery = useQuery({ queryKey: SETTINGS_QUERY_KEY, queryFn: getSettings });
-  const channelsQuery = useQuery({ queryKey: ["modelChannels"], queryFn: listModelChannels });
+  const channelsQuery = useQuery({ queryKey: modelChannelKeys.all, queryFn: listModelChannels });
 
   const stages = useMemo(
     () => sortStages(settingsQuery.data?.stage_settings ?? []),
@@ -235,7 +229,7 @@ export function StageSettingsPage() {
         toast.error("配置已被其他会话更新", { description: "请重新加载后再保存。" });
         return;
       }
-      toast.error("保存阶段设置失败", { description: errorMessage(error, "请稍后重试。") });
+      toast.error("保存阶段设置失败", { description: getErrorMessage(error, "请稍后重试。") });
     },
   });
 
@@ -263,7 +257,7 @@ export function StageSettingsPage() {
         toast.error("配置已被其他会话更新", { description: "请重新加载后再保存。" });
         return;
       }
-      toast.error("保存全局设置失败", { description: errorMessage(error, "请稍后重试。") });
+      toast.error("保存全局设置失败", { description: getErrorMessage(error, "请稍后重试。") });
     },
   });
 
@@ -282,7 +276,9 @@ export function StageSettingsPage() {
   function selectStageModel(modelId: string) {
     if (!effectiveStageDraft) return;
     const supportedEfforts = thinkingEffortsForModel(modelId);
-    const currentEffort = persistedThinkingEffort(effectiveStageDraft.thinkingEffort);
+    const currentEffort = isThinkingEffort(effectiveStageDraft.thinkingEffort)
+      ? effectiveStageDraft.thinkingEffort
+      : null;
     updateDraft({
       modelId,
       thinkingEffort:
@@ -295,7 +291,9 @@ export function StageSettingsPage() {
   function selectGlobalModel(modelId: string) {
     if (!effectiveGlobalDraft) return;
     const supportedEfforts = thinkingEffortsForModel(modelId);
-    const currentEffort = persistedThinkingEffort(effectiveGlobalDraft.globalThinkingEffort);
+    const currentEffort = isThinkingEffort(effectiveGlobalDraft.globalThinkingEffort)
+      ? effectiveGlobalDraft.globalThinkingEffort
+      : null;
     updateGlobalDraft({
       globalModelId: modelId,
       globalThinkingEffort:
@@ -330,7 +328,9 @@ export function StageSettingsPage() {
   function saveStage() {
     if (!settingsQuery.data || !activeStage || !effectiveStageDraft || reloadRequired) return;
     const modelId = Number(effectiveStageDraft.modelId);
-    const thinkingEffort = persistedThinkingEffort(effectiveStageDraft.thinkingEffort);
+    const thinkingEffort = isThinkingEffort(effectiveStageDraft.thinkingEffort)
+      ? effectiveStageDraft.thinkingEffort
+      : null;
     const temperature = Number(effectiveStageDraft.temperature);
     const topP = Number(effectiveStageDraft.topP);
     if (!Number.isInteger(modelId) || modelId <= 0) {
@@ -393,7 +393,9 @@ export function StageSettingsPage() {
   function saveGlobal() {
     if (!settingsQuery.data || !effectiveGlobalDraft || reloadRequired) return;
     const chosenModelId = effectiveGlobalDraft.globalModelId;
-    const thinkingEffort = persistedThinkingEffort(effectiveGlobalDraft.globalThinkingEffort);
+    const thinkingEffort = isThinkingEffort(effectiveGlobalDraft.globalThinkingEffort)
+      ? effectiveGlobalDraft.globalThinkingEffort
+      : null;
     if (
       chosenModelId !== "" &&
       thinkingEffort !== null &&
@@ -469,7 +471,7 @@ export function StageSettingsPage() {
         toast.error("配置已被其他会话更新", { description: "请重新加载后再切换。" });
         return;
       }
-      toast.error("应用提示词配置失败", { description: errorMessage(error, "请稍后重试。") });
+      toast.error("应用提示词配置失败", { description: getErrorMessage(error, "请稍后重试。") });
     },
   });
 
@@ -571,7 +573,7 @@ export function StageSettingsPage() {
         });
       } catch (error) {
         toast.error("导入提示词配置失败", {
-          description: errorMessage(error, "文件内容格式不正确。"),
+          description: getErrorMessage(error, "文件内容格式不正确。"),
         });
       }
     };
@@ -609,373 +611,320 @@ export function StageSettingsPage() {
     ? "统一定义两个阶段都会遵循的角色约束。"
     : (activeMeta?.description ?? "配置该阶段的模型、参数和提示词。");
   const isSaving = saveStageMutation.isPending || saveGlobalMutation.isPending;
-  const ActiveStageIcon = isGlobal ? Settings2 : (activeMeta?.icon ?? SlidersHorizontal);
+
+  const settingsTabs = [
+    { id: GLOBAL_TAB_ID, label: "全局选项", icon: Settings2 },
+    ...stages.map((stage) => {
+      const meta = stageMetaById(stage.stage_id);
+      return {
+        id: stage.stage_id,
+        label: meta?.label ?? stage.stage_id,
+        icon: meta?.icon ?? SlidersHorizontal,
+      };
+    }),
+  ];
 
   return (
-    <section className="h-full min-h-0 overflow-hidden" aria-label="阶段设置内容">
-      <div className="grid h-full min-h-0 gap-4 xl:grid-cols-[11rem_minmax(0,1fr)] xl:gap-12">
-        <aside className="top-0 h-fit xl:sticky">
-          <nav className="space-y-1 p-1" aria-label="流程设置导航" role="tablist">
-            <Button
-              id="stage-tab-Global"
-              type="button"
-              role="tab"
-              aria-selected={isGlobal}
-              aria-controls="stage-settings-panel"
-              variant="ghost"
-              className={cn(
-                "text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground active:bg-sidebar-accent active:text-sidebar-accent-foreground h-9 w-full justify-start gap-2 rounded-md px-3",
-                isGlobal && "bg-sidebar-accent text-sidebar-accent-foreground",
-              )}
-              onClick={selectGlobal}
-            >
-              <Settings2 className="size-4 shrink-0" />
-              <span>全局选项</span>
-            </Button>
-            {stages.map((stage) => {
-              const meta = stageMetaById(stage.stage_id);
-              const StageIcon = meta?.icon ?? SlidersHorizontal;
-              const selected = activeTab === stage.stage_id;
-              return (
-                <Button
-                  key={stage.stage_id}
-                  id={`stage-tab-${stage.stage_id}`}
-                  type="button"
-                  role="tab"
-                  aria-selected={selected}
-                  aria-controls="stage-settings-panel"
-                  variant="ghost"
-                  className={cn(
-                    "text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground active:bg-sidebar-accent active:text-sidebar-accent-foreground h-9 w-full justify-start gap-2 rounded-md px-3",
-                    selected && "bg-sidebar-accent text-sidebar-accent-foreground",
-                  )}
-                  onClick={() => selectStage(stage.stage_id)}
+    <SettingsTabShell
+      sectionLabel="阶段设置内容"
+      navLabel="流程设置导航"
+      idPrefix="stage"
+      panelId="stage-settings-panel"
+      tabs={settingsTabs}
+      activeTab={activeTab}
+      onTabSelect={(stageId) => (stageId === GLOBAL_TAB_ID ? selectGlobal() : selectStage(stageId))}
+      title={activeTitle}
+      description={activeDescription}
+    >
+      {isGlobal ? (
+        <CardContent key={activeTab} className="min-h-0 flex-1 space-y-5 overflow-y-auto pt-2 pb-6">
+          <section className="flex flex-col gap-3" aria-label="全局模型">
+            <SectionLabel icon={<CpuIcon className="size-3.5" />}>全局模型</SectionLabel>
+            <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_12rem]">
+              <Field>
+                <FieldLabel htmlFor="global-model">统一设置两个阶段的模型</FieldLabel>
+                <Select
+                  value={effectiveGlobalDraft.globalModelId}
+                  onValueChange={selectGlobalModel}
                 >
-                  <StageIcon className="size-4 shrink-0" />
-                  <span>{meta?.label ?? stage.stage_id}</span>
-                </Button>
-              );
-            })}
-          </nav>
-        </aside>
+                  <SelectTrigger id="global-model" className="w-full">
+                    <SelectValue
+                      placeholder={
+                        configuredChannels.length === 0
+                          ? "暂无可用模型"
+                          : "各阶段模型不一致，选择后统一"
+                      }
+                    />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {configuredChannels.flatMap((channel) =>
+                      channel.selected_models.map((model) => (
+                        <SelectItem
+                          key={model.selected_model_id}
+                          value={String(model.selected_model_id)}
+                        >
+                          {channel.name} / {model.model_name}
+                        </SelectItem>
+                      )),
+                    )}
+                  </SelectContent>
+                </Select>
+                <FieldDescription>
+                  保存后执行和总结阶段将统一使用该模型；之后仍可分别调整。
+                </FieldDescription>
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="global-thinking-effort">思考强度</FieldLabel>
+                <Select
+                  value={effectiveGlobalDraft.globalThinkingEffort}
+                  disabled={!effectiveGlobalDraft.globalModelId}
+                  onValueChange={(globalThinkingEffort) =>
+                    updateGlobalDraft({ globalThinkingEffort })
+                  }
+                >
+                  <SelectTrigger id="global-thinking-effort" className="w-full">
+                    <SelectValue
+                      placeholder={
+                        effectiveGlobalDraft.globalModelId &&
+                        !effectiveGlobalDraft.globalThinkingEffort
+                          ? "各阶段强度不一致"
+                          : "模型默认"
+                      }
+                    />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={DEFAULT_THINKING_EFFORT_VALUE}>模型默认</SelectItem>
+                    {thinkingEffortsForModel(effectiveGlobalDraft.globalModelId).map((effort) => (
+                      <SelectItem key={effort} value={effort}>
+                        {thinkingEffortLabel(effort)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </Field>
+            </div>
+          </section>
 
-        <Card
-          id="stage-settings-panel"
-          role="tabpanel"
-          aria-labelledby={`stage-tab-${activeTab}`}
-          className="h-full min-h-0 gap-2 overflow-hidden py-4"
-        >
-          <CardHeader className="bg-background flex-none !gap-1.5 border-b !pb-1">
-            <div className="flex items-start gap-3">
-              <div key={activeTab} className="text-primary pt-0.5">
-                <ActiveStageIcon className="size-5" />
-              </div>
-              <div key={`${activeTab}-text`} className="min-w-0">
-                <CardTitle>{activeTitle}</CardTitle>
-                <CardDescription className="mt-1">{activeDescription}</CardDescription>
+          <section className="flex flex-col gap-3" aria-label="提示词配置">
+            <SectionLabel icon={<LayersIcon className="size-3.5" />}>提示词配置</SectionLabel>
+            <div className="flex flex-wrap items-end gap-3">
+              <Field className="min-w-0 flex-1">
+                <FieldLabel htmlFor="prompt-config-select">切换提示词配置</FieldLabel>
+                <Select
+                  value={selectedPromptConfig}
+                  onValueChange={applyPromptConfig}
+                  disabled={applyPromptConfigMutation.isPending}
+                >
+                  <SelectTrigger id="prompt-config-select" className="w-full">
+                    <SelectValue placeholder="选择一套配置" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={CURRENT_PROMPT_CONFIG_VALUE}>
+                      默认配置（当前生效）
+                    </SelectItem>
+                    {localPromptConfigs.map((config) => (
+                      <SelectItem key={config.name} value={config.name}>
+                        {config.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </Field>
+              <div className="flex flex-wrap gap-2 pb-0.5">
+                <Button variant="outline" size="sm" onClick={openSaveConfigDialog}>
+                  保存为配置
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={exportCurrentPromptConfig}
+                  disabled={!settingsQuery.data}
+                >
+                  导出
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => configFileInputRef.current?.click()}
+                >
+                  导入
+                </Button>
+                <input
+                  ref={configFileInputRef}
+                  type="file"
+                  accept="application/json,.json"
+                  className="hidden"
+                  onChange={(event) => {
+                    handleImportConfigFile(event.target.files?.[0] ?? null);
+                    event.target.value = "";
+                  }}
+                />
               </div>
             </div>
-          </CardHeader>
+            <FieldDescription>
+              全局系统提示词与两个阶段的提示词会作为一整套配置保存在本机浏览器， 也可以导出为 JSON
+              文件或从文件导入。
+            </FieldDescription>
+          </section>
 
-          {isGlobal ? (
-            <CardContent
-              key={activeTab}
-              className="min-h-0 flex-1 space-y-5 overflow-y-auto pt-2 pb-6"
-            >
-              <section className="flex flex-col gap-3" aria-label="全局模型">
-                <SectionLabel icon={<CpuIcon className="size-3.5" />}>全局模型</SectionLabel>
-                <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_12rem]">
-                  <Field>
-                    <FieldLabel htmlFor="global-model">统一设置两个阶段的模型</FieldLabel>
-                    <Select
-                      value={effectiveGlobalDraft.globalModelId}
-                      onValueChange={selectGlobalModel}
-                    >
-                      <SelectTrigger id="global-model" className="w-full">
-                        <SelectValue
-                          placeholder={
-                            configuredChannels.length === 0
-                              ? "暂无可用模型"
-                              : "各阶段模型不一致，选择后统一"
-                          }
-                        />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {configuredChannels.flatMap((channel) =>
-                          channel.selected_models.map((model) => (
-                            <SelectItem
-                              key={model.selected_model_id}
-                              value={String(model.selected_model_id)}
-                            >
-                              {channel.name} / {model.model_name}
-                            </SelectItem>
-                          )),
-                        )}
-                      </SelectContent>
-                    </Select>
-                    <FieldDescription>
-                      保存后执行和总结阶段将统一使用该模型；之后仍可分别调整。
-                    </FieldDescription>
-                  </Field>
-                  <Field>
-                    <FieldLabel htmlFor="global-thinking-effort">思考强度</FieldLabel>
-                    <Select
-                      value={effectiveGlobalDraft.globalThinkingEffort}
-                      disabled={!effectiveGlobalDraft.globalModelId}
-                      onValueChange={(globalThinkingEffort) =>
-                        updateGlobalDraft({ globalThinkingEffort })
-                      }
-                    >
-                      <SelectTrigger id="global-thinking-effort" className="w-full">
-                        <SelectValue
-                          placeholder={
-                            effectiveGlobalDraft.globalModelId &&
-                            !effectiveGlobalDraft.globalThinkingEffort
-                              ? "各阶段强度不一致"
-                              : "模型默认"
-                          }
-                        />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value={DEFAULT_THINKING_EFFORT_VALUE}>模型默认</SelectItem>
-                        {thinkingEffortsForModel(effectiveGlobalDraft.globalModelId).map(
-                          (effort) => (
-                            <SelectItem key={effort} value={effort}>
-                              {thinkingEffortLabel(effort)}
-                            </SelectItem>
-                          ),
-                        )}
-                      </SelectContent>
-                    </Select>
-                  </Field>
-                </div>
-              </section>
-
-              <section className="flex flex-col gap-3" aria-label="提示词配置">
-                <SectionLabel icon={<LayersIcon className="size-3.5" />}>提示词配置</SectionLabel>
-                <div className="flex flex-wrap items-end gap-3">
-                  <Field className="min-w-0 flex-1">
-                    <FieldLabel htmlFor="prompt-config-select">切换提示词配置</FieldLabel>
-                    <Select
-                      value={selectedPromptConfig}
-                      onValueChange={applyPromptConfig}
-                      disabled={applyPromptConfigMutation.isPending}
-                    >
-                      <SelectTrigger id="prompt-config-select" className="w-full">
-                        <SelectValue placeholder="选择一套配置" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value={CURRENT_PROMPT_CONFIG_VALUE}>
-                          默认配置（当前生效）
+          <section className="flex flex-col gap-3" aria-label="全局提示词">
+            <SectionLabel icon={<ScrollTextIcon className="size-3.5" />}>提示词</SectionLabel>
+            <Field>
+              <FieldLabel htmlFor="global-system-prompt">全局系统提示词</FieldLabel>
+              <Textarea
+                id="global-system-prompt"
+                value={effectiveGlobalDraft.globalPrompt}
+                onChange={(event) => updateGlobalDraft({ globalPrompt: event.target.value })}
+                placeholder="定义所有阶段都必须遵循的角色、边界与输出原则…"
+                className="min-h-40 resize-y text-sm"
+              />
+              <FieldDescription>
+                这段规则会自动附加到执行和总结两个阶段的提示词之前。
+              </FieldDescription>
+            </Field>
+          </section>
+        </CardContent>
+      ) : !activeStage || !effectiveStageDraft ? (
+        <CardContent
+          key={activeTab}
+          className="text-muted-foreground min-h-0 flex-1 overflow-y-auto py-12 text-center text-sm"
+        >
+          该阶段尚未配置。请刷新设置后重试。
+        </CardContent>
+      ) : (
+        <CardContent key={activeTab} className="min-h-0 flex-1 space-y-5 overflow-y-auto pt-2 pb-6">
+          <section className="flex flex-col gap-3" aria-label="阶段模型与参数">
+            <SectionLabel icon={<CpuIcon className="size-3.5" />}>模型与参数</SectionLabel>
+            <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_12rem]">
+              <Field>
+                <FieldLabel htmlFor="stage-model">模型</FieldLabel>
+                <Select value={effectiveStageDraft.modelId} onValueChange={selectStageModel}>
+                  <SelectTrigger id="stage-model" className="w-full">
+                    <SelectValue placeholder="选择一个已配置的模型" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {configuredChannels.flatMap((channel) =>
+                      channel.selected_models.map((model) => (
+                        <SelectItem
+                          key={model.selected_model_id}
+                          value={String(model.selected_model_id)}
+                        >
+                          {channel.name} / {model.model_name}
                         </SelectItem>
-                        {localPromptConfigs.map((config) => (
-                          <SelectItem key={config.name} value={config.name}>
-                            {config.name}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </Field>
-                  <div className="flex flex-wrap gap-2 pb-0.5">
-                    <Button variant="outline" size="sm" onClick={openSaveConfigDialog}>
-                      保存为配置
-                    </Button>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={exportCurrentPromptConfig}
-                      disabled={!settingsQuery.data}
-                    >
-                      导出
-                    </Button>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => configFileInputRef.current?.click()}
-                    >
-                      导入
-                    </Button>
-                    <input
-                      ref={configFileInputRef}
-                      type="file"
-                      accept="application/json,.json"
-                      className="hidden"
-                      onChange={(event) => {
-                        handleImportConfigFile(event.target.files?.[0] ?? null);
-                        event.target.value = "";
-                      }}
-                    />
-                  </div>
-                </div>
-                <FieldDescription>
-                  全局系统提示词与两个阶段的提示词会作为一整套配置保存在本机浏览器， 也可以导出为
-                  JSON 文件或从文件导入。
-                </FieldDescription>
-              </section>
-
-              <section className="flex flex-col gap-3" aria-label="全局提示词">
-                <SectionLabel icon={<ScrollTextIcon className="size-3.5" />}>提示词</SectionLabel>
-                <Field>
-                  <FieldLabel htmlFor="global-system-prompt">全局系统提示词</FieldLabel>
-                  <Textarea
-                    id="global-system-prompt"
-                    value={effectiveGlobalDraft.globalPrompt}
-                    onChange={(event) => updateGlobalDraft({ globalPrompt: event.target.value })}
-                    placeholder="定义所有阶段都必须遵循的角色、边界与输出原则…"
-                    className="min-h-40 resize-y text-sm"
-                  />
-                  <FieldDescription>
-                    这段规则会自动附加到执行和总结两个阶段的提示词之前。
-                  </FieldDescription>
-                </Field>
-              </section>
-            </CardContent>
-          ) : !activeStage || !effectiveStageDraft ? (
-            <CardContent
-              key={activeTab}
-              className="text-muted-foreground min-h-0 flex-1 overflow-y-auto py-12 text-center text-sm"
-            >
-              该阶段尚未配置。请刷新设置后重试。
-            </CardContent>
-          ) : (
-            <CardContent
-              key={activeTab}
-              className="min-h-0 flex-1 space-y-5 overflow-y-auto pt-2 pb-6"
-            >
-              <section className="flex flex-col gap-3" aria-label="阶段模型与参数">
-                <SectionLabel icon={<CpuIcon className="size-3.5" />}>模型与参数</SectionLabel>
-                <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_12rem]">
-                  <Field>
-                    <FieldLabel htmlFor="stage-model">模型</FieldLabel>
-                    <Select value={effectiveStageDraft.modelId} onValueChange={selectStageModel}>
-                      <SelectTrigger id="stage-model" className="w-full">
-                        <SelectValue placeholder="选择一个已配置的模型" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {configuredChannels.flatMap((channel) =>
-                          channel.selected_models.map((model) => (
-                            <SelectItem
-                              key={model.selected_model_id}
-                              value={String(model.selected_model_id)}
-                            >
-                              {channel.name} / {model.model_name}
-                            </SelectItem>
-                          )),
-                        )}
-                      </SelectContent>
-                    </Select>
-                    {configuredChannels.length === 0 && (
-                      <FieldDescription>
-                        暂无可用模型，请先在「主要设置 · 渠道模型」中添加。
-                      </FieldDescription>
+                      )),
                     )}
-                  </Field>
-                  <Field>
-                    <FieldLabel htmlFor="stage-thinking-effort">思考强度</FieldLabel>
-                    <Select
-                      value={effectiveStageDraft.thinkingEffort}
-                      disabled={!effectiveStageDraft.modelId}
-                      onValueChange={(thinkingEffort) => updateDraft({ thinkingEffort })}
-                    >
-                      <SelectTrigger id="stage-thinking-effort" className="w-full">
-                        <SelectValue placeholder="模型默认" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value={DEFAULT_THINKING_EFFORT_VALUE}>模型默认</SelectItem>
-                        {thinkingEffortsForModel(effectiveStageDraft.modelId).map((effort) => (
-                          <SelectItem key={effort} value={effort}>
-                            {thinkingEffortLabel(effort)}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </Field>
-                </div>
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <Field>
-                    <FieldLabel htmlFor="stage-temperature">随机性（Temperature）</FieldLabel>
-                    <Input
-                      id="stage-temperature"
-                      type="number"
-                      min={0}
-                      max={2}
-                      step={0.1}
-                      value={effectiveStageDraft.temperature}
-                      onChange={(event) => updateDraft({ temperature: event.target.value })}
-                    />
-                    <FieldDescription>控制输出的随机性，范围 0–2，默认值 0。</FieldDescription>
-                  </Field>
-                  <Field>
-                    <FieldLabel htmlFor="stage-top-p">候选词范围（Top P）</FieldLabel>
-                    <Input
-                      id="stage-top-p"
-                      type="number"
-                      min={0}
-                      max={1}
-                      step={0.05}
-                      value={effectiveStageDraft.topP}
-                      onChange={(event) => updateDraft({ topP: event.target.value })}
-                    />
-                    <FieldDescription>控制候选词范围，范围 0–1，默认值 1。</FieldDescription>
-                  </Field>
-                </div>
-              </section>
-
-              {activeStage.stage_id === "Dream" ? (
-                <section className="flex flex-col gap-3" aria-label="梦境运行时间">
-                  <SectionLabel icon={<MoonIcon className="size-3.5" />}>运行时间</SectionLabel>
-                  <Field className="max-w-xs">
-                    <FieldLabel htmlFor="dream-schedule-time">每日执行时间</FieldLabel>
-                    <Input
-                      id="dream-schedule-time"
-                      type="time"
-                      step={60}
-                      value={effectiveStageDraft.dreamScheduleTime}
-                      onChange={(event) => updateDraft({ dreamScheduleTime: event.target.value })}
-                    />
-                    <FieldDescription>
-                      按上海时间每天执行一次，整理前一天的运行报告与长期记忆。
-                    </FieldDescription>
-                  </Field>
-                </section>
-              ) : null}
-
-              <section className="flex flex-col gap-3" aria-label="阶段提示词">
-                <SectionLabel icon={<ScrollTextIcon className="size-3.5" />}>提示词</SectionLabel>
-                <Field>
-                  <FieldLabel htmlFor="stage-prompt">阶段系统提示词</FieldLabel>
-                  <Textarea
-                    id="stage-prompt"
-                    value={effectiveStageDraft.prompt}
-                    onChange={(event) => updateDraft({ prompt: event.target.value })}
-                    placeholder="输入仅适用于该阶段的任务说明与输出要求…"
-                    className="min-h-40 resize-y text-sm"
-                  />
+                  </SelectContent>
+                </Select>
+                {configuredChannels.length === 0 && (
                   <FieldDescription>
-                    这里仅填写该阶段的专属指令；所有阶段共用的角色与边界请在“全局”中配置。
+                    暂无可用模型，请先在「主要设置 · 渠道模型」中添加。
                   </FieldDescription>
-                </Field>
-              </section>
-            </CardContent>
-          )}
+                )}
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="stage-thinking-effort">思考强度</FieldLabel>
+                <Select
+                  value={effectiveStageDraft.thinkingEffort}
+                  disabled={!effectiveStageDraft.modelId}
+                  onValueChange={(thinkingEffort) => updateDraft({ thinkingEffort })}
+                >
+                  <SelectTrigger id="stage-thinking-effort" className="w-full">
+                    <SelectValue placeholder="模型默认" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={DEFAULT_THINKING_EFFORT_VALUE}>模型默认</SelectItem>
+                    {thinkingEffortsForModel(effectiveStageDraft.modelId).map((effort) => (
+                      <SelectItem key={effort} value={effort}>
+                        {thinkingEffortLabel(effort)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </Field>
+            </div>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field>
+                <FieldLabel htmlFor="stage-temperature">随机性（Temperature）</FieldLabel>
+                <Input
+                  id="stage-temperature"
+                  type="number"
+                  min={0}
+                  max={2}
+                  step={0.1}
+                  value={effectiveStageDraft.temperature}
+                  onChange={(event) => updateDraft({ temperature: event.target.value })}
+                />
+                <FieldDescription>控制输出的随机性，范围 0–2，默认值 0。</FieldDescription>
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="stage-top-p">候选词范围（Top P）</FieldLabel>
+                <Input
+                  id="stage-top-p"
+                  type="number"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={effectiveStageDraft.topP}
+                  onChange={(event) => updateDraft({ topP: event.target.value })}
+                />
+                <FieldDescription>控制候选词范围，范围 0–1，默认值 1。</FieldDescription>
+              </Field>
+            </div>
+          </section>
 
-          <div className="border-border/60 flex flex-none justify-end border-t px-1 pt-3">
-            {reloadRequired ? (
-              <Button type="button" variant="outline" onClick={() => void reloadSettings()}>
-                重新加载
-              </Button>
-            ) : (
-              <Button
-                type="button"
-                onClick={isGlobal ? saveGlobal : saveStage}
-                disabled={isSaving || (!isGlobal && (!activeStage || !effectiveStageDraft))}
-              >
-                {isSaving ? <Spinner className="size-4" /> : <Save className="size-4" />}
-                {isSaving ? "保存中…" : isGlobal ? "保存全局设置" : "保存阶段设置"}
-              </Button>
-            )}
-          </div>
-        </Card>
+          {activeStage.stage_id === "Dream" ? (
+            <section className="flex flex-col gap-3" aria-label="梦境运行时间">
+              <SectionLabel icon={<MoonIcon className="size-3.5" />}>运行时间</SectionLabel>
+              <Field className="max-w-xs">
+                <FieldLabel htmlFor="dream-schedule-time">每日执行时间</FieldLabel>
+                <Input
+                  id="dream-schedule-time"
+                  type="time"
+                  step={60}
+                  value={effectiveStageDraft.dreamScheduleTime}
+                  onChange={(event) => updateDraft({ dreamScheduleTime: event.target.value })}
+                />
+                <FieldDescription>
+                  按上海时间每天执行一次，整理前一天的运行报告与长期记忆。
+                </FieldDescription>
+              </Field>
+            </section>
+          ) : null}
+
+          <section className="flex flex-col gap-3" aria-label="阶段提示词">
+            <SectionLabel icon={<ScrollTextIcon className="size-3.5" />}>提示词</SectionLabel>
+            <Field>
+              <FieldLabel htmlFor="stage-prompt">阶段系统提示词</FieldLabel>
+              <Textarea
+                id="stage-prompt"
+                value={effectiveStageDraft.prompt}
+                onChange={(event) => updateDraft({ prompt: event.target.value })}
+                placeholder="输入仅适用于该阶段的任务说明与输出要求…"
+                className="min-h-40 resize-y text-sm"
+              />
+              <FieldDescription>
+                这里仅填写该阶段的专属指令；所有阶段共用的角色与边界请在“全局”中配置。
+              </FieldDescription>
+            </Field>
+          </section>
+        </CardContent>
+      )}
+
+      <div className="border-border/60 flex flex-none justify-end border-t px-1 pt-3">
+        {reloadRequired ? (
+          <Button type="button" variant="outline" onClick={() => void reloadSettings()}>
+            重新加载
+          </Button>
+        ) : (
+          <Button
+            type="button"
+            onClick={isGlobal ? saveGlobal : saveStage}
+            disabled={isSaving || (!isGlobal && (!activeStage || !effectiveStageDraft))}
+          >
+            {isSaving ? <Spinner className="size-4" /> : <Save className="size-4" />}
+            {isSaving ? "保存中…" : isGlobal ? "保存全局设置" : "保存阶段设置"}
+          </Button>
+        )}
       </div>
 
       <Dialog open={saveConfigDialogOpen} onOpenChange={setSaveConfigDialogOpen}>
@@ -1013,6 +962,6 @@ export function StageSettingsPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </section>
+    </SettingsTabShell>
   );
 }

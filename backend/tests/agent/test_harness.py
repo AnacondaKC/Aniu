@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import FrozenInstanceError
 
 import pytest
 
@@ -188,7 +187,7 @@ async def test_harness_rejects_a_second_concurrent_prompt() -> None:
 
 
 @pytest.mark.asyncio
-async def test_harness_abort_emits_terminal_event() -> None:
+async def test_harness_abort_cancels_active_prompt() -> None:
     events: list[str] = []
     loop = BlockingLoop()
 
@@ -207,42 +206,6 @@ async def test_harness_abort_emits_terminal_event() -> None:
     harness.abort()
     with pytest.raises(asyncio.CancelledError):
         await task
-
-    assert events == ["AgentStarted", "TurnStarted", "AgentAborted"]
-
-
-@pytest.mark.asyncio
-async def test_harness_emits_success_lifecycle_in_order() -> None:
-    events: list[str] = []
-
-    async def sink(name: str, payload: dict[str, object]) -> None:
-        del payload
-        events.append(name)
-
-    harness = AgentHarness(
-        runtime=runtime(),
-        llm_client=object(),  # type: ignore[arg-type]
-        loop=CapturingLoop(),  # type: ignore[arg-type]
-        event_sink=sink,
-    )
-    await harness.prompt("work")
-
-    assert events == [
-        "AgentStarted",
-        "TurnStarted",
-        "TurnCompleted",
-        "AgentCompleted",
-    ]
-
-
-def test_turn_snapshot_is_immutable() -> None:
-    harness = AgentHarness(
-        runtime=runtime(),
-        llm_client=object(),  # type: ignore[arg-type]
-    )
-    snapshot = harness.create_turn_snapshot()
-    with pytest.raises(FrozenInstanceError):
-        snapshot.label = "changed"  # type: ignore[misc]
 
 
 def test_session_projects_checkpoint_without_discarding_raw_history() -> None:
@@ -295,30 +258,6 @@ def test_session_can_be_cleared() -> None:
     session.commit_turn((MessageAppended({"role": "user", "content": "message"}),))
     session.clear()
     assert session.messages == ()
-
-
-@pytest.mark.asyncio
-async def test_harness_recovers_when_start_event_sink_fails() -> None:
-    calls = 0
-
-    async def sink(name: str, payload: dict[str, object]) -> None:
-        nonlocal calls
-        del name, payload
-        calls += 1
-        if calls == 1:
-            raise RuntimeError("sink unavailable")
-
-    harness = AgentHarness(
-        runtime=runtime(),
-        llm_client=object(),  # type: ignore[arg-type]
-        loop=CapturingLoop(),  # type: ignore[arg-type]
-        event_sink=sink,
-    )
-    with pytest.raises(RuntimeError, match="sink unavailable"):
-        await harness.prompt("first")
-
-    result = await harness.prompt("second")
-    assert result.content == "完成"
 
 
 @pytest.mark.asyncio

@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { memo, useState } from "react";
 
-import type { MarketOverview as MarketOverviewData } from "@/lib/api-types";
+import type { components } from "@/generated/api-schema";
 import { getErrorMessage } from "@/lib/format";
 
 import styles from "./market-overview.module.css";
@@ -85,7 +85,7 @@ type MarketNewsItem = {
   summary?: string;
 };
 
-type MarketError = string | { resource: string; item_id: string | number | null; message: string };
+type MarketError = { resource: string; item_id: string | number | null; message: string };
 
 type MarketSnapshot = {
   generated_at: string;
@@ -100,6 +100,9 @@ type MarketSnapshot = {
   errors: MarketError[];
 };
 
+type MarketOverviewData = components["schemas"]["MarketIndicesResponse"] &
+  components["schemas"]["MarketDetailsResponse"];
+
 type MarketOverviewProps = {
   data: MarketOverviewData | undefined;
   isLoading: boolean;
@@ -110,24 +113,12 @@ type MarketOverviewProps = {
 type ResourceState<T> =
   { kind: "loading" } | { kind: "ready"; snapshot: T } | { kind: "error"; message: string };
 
-const PRICE_FORMATTER = new Intl.NumberFormat("zh-CN", {
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 2,
-});
-const CHANGE_FORMATTER = new Intl.NumberFormat("zh-CN", {
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 2,
-});
-const FLOW_FORMATTER = new Intl.NumberFormat("zh-CN", {
+const DECIMAL_FORMATTER = new Intl.NumberFormat("zh-CN", {
   minimumFractionDigits: 2,
   maximumFractionDigits: 2,
 });
 const AMOUNT_FORMATTER = new Intl.NumberFormat("zh-CN", {
   maximumFractionDigits: 0,
-});
-const CHART_AMOUNT_FORMATTER = new Intl.NumberFormat("zh-CN", {
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 2,
 });
 
 const INVESTOR_QUOTES = [
@@ -267,11 +258,10 @@ function resourceError(snapshot: MarketSnapshot | undefined, keyword: string) {
   };
   const aliases = resourceAliases[keyword] ?? [];
   const error = snapshot?.errors.find((candidate) => {
-    if (typeof candidate === "string") return candidate.includes(keyword);
     const resource = candidate.resource.toLowerCase();
     return aliases.some((alias) => resource.includes(alias));
   });
-  return typeof error === "string" ? error : error?.message;
+  return error?.message;
 }
 
 function InvestorQuoteFooter() {
@@ -321,7 +311,7 @@ function LiveMarketPulse({
           </>
         ) : null}
         {breadthState.kind === "ready" && breadthState.snapshot ? (
-          <MarketBreadthMetrics breadth={breadthState.snapshot} compact />
+          <MarketBreadthMetrics breadth={breadthState.snapshot} />
         ) : null}
       </div>
       <div className={styles.marketTurnoverRow} aria-label="沪深两市成交额">
@@ -518,34 +508,20 @@ function HotspotList({ rows, groupName }: { rows: MarketMover[]; groupName: stri
   );
 }
 
-function MarketBreadthMetrics({
-  breadth,
-  compact = false,
-}: {
-  breadth: NonNullable<MarketSnapshot["breadth"]>;
-  compact?: boolean;
-}) {
+function MarketBreadthMetrics({ breadth }: { breadth: NonNullable<MarketSnapshot["breadth"]> }) {
   const total = breadth.rising + breadth.falling + breadth.flat;
   const percentage = (value: number) => `${total === 0 ? 0 : (value / total) * 100}%`;
-  const ariaLabel = compact
-    ? `沪深A股涨跌：上涨 ${breadth.rising}，下跌 ${breadth.falling}`
-    : `沪深A股涨跌：上涨 ${breadth.rising}，下跌 ${breadth.falling}，平盘 ${breadth.flat}`;
+  const ariaLabel = `沪深A股涨跌：上涨 ${breadth.rising}，下跌 ${breadth.falling}`;
   return (
     <div
-      className={
-        compact ? `${styles.marketBreadth} ${styles.marketBreadthCompact}` : styles.marketBreadth
-      }
+      className={`${styles.marketBreadth} ${styles.marketBreadthCompact}`}
       aria-label={ariaLabel}
     >
       <div className={styles.marketBreadthLabels}>
         <span className={styles.marketBreadthFall}>
           跌 <strong>{breadth.falling}</strong>
         </span>
-        {!compact ? (
-          <span className={styles.marketBreadthFlat}>
-            平 <strong>{breadth.flat}</strong>
-          </span>
-        ) : null}
+
         <span className={styles.marketBreadthRise}>
           涨 <strong>{breadth.rising}</strong>
         </span>
@@ -653,7 +629,7 @@ function IndexCard({
   );
 }
 
-function IndexTurnoverChart({
+const IndexTurnoverChart = memo(function IndexTurnoverChart({
   indexName,
   trend,
   loading,
@@ -716,7 +692,7 @@ function IndexTurnoverChart({
       </div>
     </div>
   );
-}
+});
 
 function indexTurnoverBarClass(direction: MarketIndexTurnoverPoint["direction"]) {
   if (direction === "rise") return styles.indexTurnoverBarRise;
@@ -724,7 +700,7 @@ function indexTurnoverBarClass(direction: MarketIndexTurnoverPoint["direction"])
   return styles.indexTurnoverBarFlat;
 }
 
-function IndexSparkline({
+const IndexSparkline = memo(function IndexSparkline({
   indexName,
   trend,
   tone,
@@ -784,7 +760,7 @@ function IndexSparkline({
       <polyline className={styles.sparklineLine} points={points} />
     </svg>
   );
-}
+});
 
 function IndexSkeleton() {
   return (
@@ -921,7 +897,7 @@ function rankingValue(stock: MarketMover, ranking: MarketRankingId) {
 }
 
 function flowInHundredMillions(value: number) {
-  const formatted = FLOW_FORMATTER.format(Math.abs(value) / 100_000_000);
+  const formatted = DECIMAL_FORMATTER.format(Math.abs(value) / 100_000_000);
   if (value > 0) return `+${formatted} 亿`;
   if (value < 0) return `-${formatted} 亿`;
   return `${formatted} 亿`;
@@ -934,7 +910,7 @@ function toneFor(value: number): "insightRise" | "insightFall" | "insightFlat" {
 }
 
 function signed(value: number) {
-  const formatted = CHANGE_FORMATTER.format(Math.abs(value));
+  const formatted = DECIMAL_FORMATTER.format(Math.abs(value));
   if (value > 0) return `+${formatted}`;
   if (value < 0) return `-${formatted}`;
   return formatted;
@@ -943,7 +919,7 @@ function signed(value: number) {
 function formatPrice(value: number | null | undefined) {
   return value === null || value === undefined || Number.isNaN(value)
     ? "--"
-    : PRICE_FORMATTER.format(value);
+    : DECIMAL_FORMATTER.format(value);
 }
 
 function formatAmountInHundredMillions(value: number) {
@@ -951,7 +927,7 @@ function formatAmountInHundredMillions(value: number) {
 }
 
 function formatChartAmount(value: number) {
-  return `${CHART_AMOUNT_FORMATTER.format(Math.abs(value) / 100_000_000)}亿`;
+  return `${DECIMAL_FORMATTER.format(Math.abs(value) / 100_000_000)}亿`;
 }
 
 function marketIndexTurnoverBuckets(trend: MarketTrend): MarketIndexTurnoverPoint[] {

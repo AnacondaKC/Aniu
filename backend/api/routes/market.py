@@ -11,7 +11,6 @@ from backend.api.schemas.error import error_responses
 from backend.api.schemas.market import (
     MarketDetailsResponse,
     MarketIndicesResponse,
-    MarketOverviewResponse,
 )
 from backend.api.security import require_authenticated
 from backend.business.market import MarketOverviewQueryPort
@@ -36,10 +35,3 @@ async def get_market_details(
     service: Annotated[MarketOverviewQueryPort, Depends(get_market_overview_service)],
 ) -> dict[str, object]:
     return await service.get_market_details()
-
-
-@router.get("/overview", response_model=MarketOverviewResponse)
-async def get_market_overview(
-    service: Annotated[MarketOverviewQueryPort, Depends(get_market_overview_service)],
-) -> dict[str, object]:
-    return await service.get_market_overview()

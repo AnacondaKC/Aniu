@@ -53,7 +53,9 @@ async def list_memory_dreams(
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> object:
     items, total = await service.list_recent(limit=limit, offset=offset)
-    latest_items, _ = await service.list_recent(limit=1, offset=0)
+    latest_items = (
+        items if offset == 0 else (await service.list_recent(limit=1, offset=0))[0]
+    )
     return {
         "items": items,
         "total": total,

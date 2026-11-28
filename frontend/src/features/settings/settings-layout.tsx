@@ -1,14 +1,13 @@
 import { Outlet, useLocation } from "react-router-dom";
 
 import { Separator } from "@/components/ui/separator";
-import { settingsNavigationItems } from "@/lib/navigation";
+import { isRouteActive, settingsNavigationItems } from "@/lib/navigation";
 
 export function SettingsLayout() {
   const location = useLocation();
   const activeItem =
-    settingsNavigationItems.find(
-      (item) => location.pathname === item.to || location.pathname.startsWith(`${item.to}/`),
-    ) ?? settingsNavigationItems[0]!;
+    settingsNavigationItems.find((item) => isRouteActive(location.pathname, item.to)) ??
+    settingsNavigationItems[0]!;
 
   return (
     <section className="flex min-h-0 flex-1 flex-col" aria-labelledby="settings-heading">

@@ -8,12 +8,12 @@ import { RouteErrorPage, NotFoundPage } from "./components/route-error-page";
 import { Spinner } from "./components/ui/spinner";
 
 const DashboardPage = lazy(() =>
-  import("./features/dashboard").then((module) => ({
+  import("./features/dashboard/dashboard-page").then((module) => ({
     default: module.DashboardPage,
   })),
 );
 const RunsPage = lazy(() =>
-  import("./features/runs").then((module) => ({ default: module.RunsPage })),
+  import("./features/runs/runs-page").then((module) => ({ default: module.RunsPage })),
 );
 const MemoryOverviewPage = lazy(() =>
   import("./features/memories/memory-overview-page").then((module) => ({

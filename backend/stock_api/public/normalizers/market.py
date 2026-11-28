@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Literal, cast
 
 from backend.stock_api.public.contracts import (
@@ -307,34 +308,16 @@ def normalize_ranking(
     sectors: bool,
     paginate_locally: bool = False,
 ) -> NormalizedData:
-    rows = _ranking_rows(provider, raw)
-    items = [item for row in rows if (item := _ranking_item(provider, row, sectors))]
-    output_sort = "volume_shares" if request.sort == "volume" else request.sort
-    sort_values = [item.get(output_sort) for item in items]
-    missing_sort_values = any(
-        not isinstance(value, (int, float)) for value in sort_values
+    items, missing_sort_values = _ranked_items(
+        provider,
+        raw,
+        sectors=sectors,
+        sort=request.sort,
+        order=request.order,
+        page=request.page,
+        limit=request.limit,
+        paginate_locally=paginate_locally,
     )
-    if items and not any(isinstance(value, (int, float)) for value in sort_values):
-        raise UpstreamUnavailable("排行响应中的排序字段全部无效。")
-    if paginate_locally:
-        valid = [
-            item for item in items if isinstance(item.get(output_sort), (int, float))
-        ]
-        missing = [
-            item
-            for item in items
-            if not isinstance(item.get(output_sort), (int, float))
-        ]
-        valid.sort(
-            key=lambda item: float(cast(float | int, item[output_sort])),
-            reverse=request.order == "desc",
-        )
-        items = valid + missing
-        start = (request.page - 1) * request.limit
-        items = items[start : start + request.limit]
-    else:
-        items = items[: request.limit]
-    require_items(items, "板块排行" if sectors else "个股排行")
     warnings: list[str] = []
     if provider != "eastmoney":
         warnings.append("该排行源的市场范围和统计口径可能与东方财富不同。")
@@ -403,24 +386,21 @@ def normalize_stock_money_flow(
 def normalize_sector_money_flow(
     raw: object, request: SectorMoneyFlowRequest
 ) -> NormalizedData:
-    ranking = normalize_ranking(
+    items, _ = _ranked_items(
         "eastmoney",
         raw,
-        SectorRankingRequest(
-            sector_type=request.sector_type,
-            sort="net_inflow",
-            order="desc",
-            page=request.page,
-            limit=request.limit,
-        ),
         sectors=True,
+        sort="net_inflow",
+        order="desc",
+        page=request.page,
+        limit=request.limit,
     )
     return NormalizedData(
         {
             "sector_type": request.sector_type,
             "page": request.page,
             "limit": request.limit,
-            "items": ranking.data["items"],
+            "items": items,
         }
     )
 
@@ -599,6 +579,45 @@ def _kline_bar(
     }
 
 
+def _ranked_items(
+    provider: Provider,
+    raw: object,
+    *,
+    sectors: bool,
+    sort: str,
+    order: str,
+    page: int,
+    limit: int,
+    paginate_locally: bool = False,
+) -> tuple[list[dict[str, object]], bool]:
+    """Build one page of ranking rows and report missing sort values."""
+
+    rows = _ranking_rows(provider, raw)
+    items = [item for row in rows if (item := _ranking_item(provider, row, sectors))]
+    output_sort = "volume_shares" if sort == "volume" else sort
+    valid: list[dict[str, object]] = []
+    missing: list[dict[str, object]] = []
+    for item in items:
+        if isinstance(item.get(output_sort), (int, float)):
+            valid.append(item)
+        else:
+            missing.append(item)
+    if items and not valid:
+        raise UpstreamUnavailable("排行响应中的排序字段全部无效。")
+    if paginate_locally:
+        valid.sort(
+            key=lambda item: float(cast(float | int, item[output_sort])),
+            reverse=order == "desc",
+        )
+        items = valid + missing
+        start = (page - 1) * limit
+        items = items[start : start + limit]
+    else:
+        items = items[:limit]
+    require_items(items, "板块排行" if sectors else "个股排行")
+    return items, bool(missing)
+
+
 def _ranking_rows(provider: Provider, raw: object) -> list[JsonRecord]:
     root = as_record(raw) or {}
     if provider == "eastmoney":
@@ -759,13 +778,15 @@ def _connect_rows(value: object, source_date: object) -> list[dict[str, object]]
     return rows
 
 
+_WHITESPACE = re.compile(r"\s+")
+
+
 def _split_line(value: object, separator: str) -> list[str]:
     if isinstance(value, str):
-        return (
-            value.strip().split(separator)
-            if separator == ","
-            else __import__("re").split(separator, value.strip())
-        )
+        stripped = value.strip()
+        if separator == ",":
+            return stripped.split(separator)
+        return _WHITESPACE.split(stripped)
     if isinstance(value, list):
         return [text(item) for item in value]
     return []
@@ -778,6 +799,7 @@ def _shares(provider: Provider, value: float | int | None) -> float | int | None
 
 
 __all__ = [
+    "normalize_breadth",
     "normalize_connect_flow",
     "normalize_intraday",
     "normalize_index_quotes",

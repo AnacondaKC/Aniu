@@ -5,10 +5,11 @@ from __future__ import annotations
 import asyncio
 import copy
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import TypeVar, cast
+
+from backend.stock_api.single_flight import _LockEntry, single_flight
 
 _T = TypeVar("_T")
 
@@ -18,12 +19,6 @@ class _Entry:
     value: object
     expires_at: float
     generation: int
-
-
-@dataclass(slots=True)
-class _LockEntry:
-    lock: asyncio.Lock
-    users: int = 0
 
 
 class MxReadCache:
@@ -43,7 +38,7 @@ class MxReadCache:
         cached = self._get(key)
         if cached is not None:
             return cast(_T, cached)
-        async with self._single_flight(key):
+        async with single_flight(self._locks, self._lock, key):
             cached = self._get(key)
             if cached is not None:
                 return cast(_T, cached)
@@ -53,7 +48,7 @@ class MxReadCache:
                 now = time.monotonic()
                 self._prune_expired(now)
                 self._entries[key] = _Entry(
-                    value=copy.deepcopy(value),
+                    value=value,
                     expires_at=now + self._ttl_seconds,
                     generation=generation,
                 )
@@ -61,20 +56,6 @@ class MxReadCache:
                     oldest_key = next(iter(self._entries))
                     self._entries.pop(oldest_key, None)
             return copy.deepcopy(value)
-
-    @asynccontextmanager
-    async def _single_flight(self, key: str) -> AsyncIterator[None]:
-        async with self._lock:
-            entry = self._locks.setdefault(key, _LockEntry(asyncio.Lock()))
-            entry.users += 1
-        try:
-            async with entry.lock:
-                yield
-        finally:
-            async with self._lock:
-                entry.users -= 1
-                if entry.users == 0 and self._locks.get(key) is entry:
-                    self._locks.pop(key, None)
 
     def clear(self) -> None:
         self._generation += 1

@@ -4,12 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from typing import Any
-
-
-def utc_now() -> datetime:
-    return datetime.now(tz=UTC)
 
 
 def normalize_optional_str(value: str | None) -> str | None:

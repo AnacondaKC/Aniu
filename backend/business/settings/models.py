@@ -9,7 +9,6 @@ from datetime import datetime
 from backend.business.settings.prompt import (
     AniuAgentPrompt,
     normalize_optional_str,
-    utc_now,
 )
 from backend.business.settings.stages import (
     STAGE_IDS,
@@ -17,6 +16,7 @@ from backend.business.settings.stages import (
     default_stage_settings,
     normalize_stage_settings,
 )
+from backend.business.shared.clock import utc_now
 
 DEFAULT_DREAM_SCHEDULE_TIME = "00:30"
 

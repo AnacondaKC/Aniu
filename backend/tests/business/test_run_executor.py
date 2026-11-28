@@ -53,7 +53,7 @@ async def test_execution_guard_runs_after_abort_signal_activation() -> None:
     )
 
     async def reject_expired_claim() -> None:
-        assert registry.active_signal is not None
+        assert registry.abort(run.run_id) is True
         raise RunAbortError(run.run_id)
 
     executor.set_execution_guard(reject_expired_claim)
@@ -63,4 +63,4 @@ async def test_execution_guard_runs_after_abort_signal_activation() -> None:
 
     assert agent_factory.prepared is False
     assert repository.run.status is RunStatus.ABORTED
-    assert registry.active_signal is None
+    assert registry.abort(run.run_id) is False

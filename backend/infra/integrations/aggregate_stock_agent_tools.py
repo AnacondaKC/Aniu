@@ -170,17 +170,16 @@ def register_aggregate_stock_tools(
     """Register each aggregate tool when its own dependencies are available."""
 
     registry.register(MarketSnapshotTool(MarketSnapshotAggregator(public_data)))
-    if research is None or portfolio is None:
-        return
-    registry.register(
-        PortfolioStockSnapshotTool(
-            PortfolioStockSnapshotAggregator(
-                public_data=public_data,
-                research=research,
-                portfolio=portfolio,
+    if research is not None and portfolio is not None:
+        registry.register(
+            PortfolioStockSnapshotTool(
+                PortfolioStockSnapshotAggregator(
+                    public_data=public_data,
+                    research=research,
+                    portfolio=portfolio,
+                )
             )
         )
-    )
     registry.register(StockAnalysisTool(StockAnalysisAggregator(public_data)))
     registry.register(IndustrySnapshotTool(IndustrySnapshotAggregator(public_data)))
 

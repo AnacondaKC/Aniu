@@ -27,7 +27,5 @@ class MarketOverviewQueryPort(Protocol):
 
     async def get_market_details(self) -> dict[str, object]: ...
 
-    async def get_market_overview(self) -> dict[str, object]: ...
-
 
 __all__ = ["MarketOverviewQueryPort", "MarketResourceError"]

@@ -14,8 +14,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from backend.business.runs import StrategyRun
 from backend.business.runs.abort_registry import ActiveRunAbortRegistry
 from backend.business.runs.executor import RunExecutor
+from backend.business.runs.failure import (
+    SKIP_NO_STATE,
+    record_terminal_run,
+    terminal_recorder,
+)
 from backend.business.runs.job import RunJobStatus
-from backend.business.runs.trace_support import RunTraceSupport
 from backend.business.shared import RunAbortError
 from backend.business.shared.enums import RunStatus
 from backend.infra.repositories import (
@@ -25,7 +29,9 @@ from backend.infra.repositories.run_job_repo import RunJobRepository
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_POLL_SECONDS = 0.5
+# submit() wakes the loop directly, so the poll interval only bounds the
+# delay after a missed wake-up rather than the normal dispatch latency.
+DEFAULT_POLL_SECONDS = 30.0
 DEFAULT_LEASE_SECONDS = 20.0
 DEFAULT_HEARTBEAT_SECONDS = 5.0
 DEFAULT_MAX_ATTEMPTS = 3
@@ -64,10 +70,6 @@ class RunWorker:
         self._wake = asyncio.Event()
 
     @property
-    def worker_id(self) -> str:
-        return self._worker_id
-
-    @property
     def is_running(self) -> bool:
         return self._task is not None and not self._task.done() and not self._stopping
 
@@ -93,7 +95,6 @@ class RunWorker:
     async def submit(self, run_id: int) -> None:
         """Wake the poll loop after a job was enqueued in the database."""
 
-        del run_id
         if self._task is None or self._task.done():
             self.start()
         self._wake.set()
@@ -132,17 +133,21 @@ class RunWorker:
             await self._execute_cancelled(run_id, claim_token)
             return True
         if attempt > self._max_attempts:
-            await self._mark_interrupted(
+            await self._finalize_execution(
                 run_id,
                 claim_token=claim_token,
+                aborted=False,
+                job_status=RunJobStatus.INTERRUPTED,
                 error_code="max_attempts_exceeded",
                 error_message=f"run job exceeded max attempts ({self._max_attempts})",
             )
             return True
         if attempt > 1:
-            await self._mark_interrupted(
+            await self._finalize_execution(
                 run_id,
                 claim_token=claim_token,
+                aborted=False,
+                job_status=RunJobStatus.INTERRUPTED,
                 error_code="reclaimed_run_not_replayed",
                 error_message="运行租约已过期；为避免重复交易，任务不会自动重放",
             )
@@ -300,19 +305,12 @@ class RunWorker:
             runs = RunRepository(session)
             jobs = RunJobRepository(session)
 
-            async def persist_cancelled_run(run: StrategyRun) -> bool:
+            async def persist_terminal_run(run: StrategyRun) -> bool:
                 return await runs.save_fenced(
                     run,
                     worker_id=self._worker_id,
                     claim_token=claim_token,
-                )
-
-            async def persist_leased_run(run: StrategyRun) -> bool:
-                return await runs.save_fenced(
-                    run,
-                    worker_id=self._worker_id,
-                    claim_token=claim_token,
-                    require_leased=True,
+                    require_leased=not aborted,
                 )
 
             current_job = await jobs.get_by_run_id(run_id)
@@ -333,22 +331,15 @@ class RunWorker:
             run = await runs.get_by_id(run_id)
             run_was_terminal = run is not None and run.status is not RunStatus.RUNNING
             if run is not None and run.status.value == "RUNNING":
-                if aborted:
-                    await self._record_run_abort(
-                        run,
-                        runs=runs,
-                        session=session,
-                        persist_run=persist_cancelled_run,
-                        reason=error_message or error_code or "cancelled",
-                    )
-                else:
-                    await self._record_run_failure(
-                        run,
-                        runs=runs,
-                        session=session,
-                        persist_run=persist_leased_run,
-                        reason=error_message or error_code or "execution_error",
-                    )
+                await self._record_run_terminal(
+                    run,
+                    runs=runs,
+                    persist_run=persist_terminal_run,
+                    reason=error_message
+                    or error_code
+                    or ("cancelled" if aborted else "execution_error"),
+                    aborted=aborted,
+                )
             elif run is not None:
                 job_status = {
                     RunStatus.COMPLETED: RunJobStatus.COMPLETED,
@@ -420,7 +411,7 @@ class RunWorker:
             executor.set_execution_fence(persist_with_claim)
             executor.set_execution_guard(ensure_cancel_claim_owned)
             try:
-                await executor.cancel(run_id, reason)
+                await executor.cancel(run_id)
             except Exception:
                 # Run may already be terminal; still close the owned job.
                 logger.exception(
@@ -440,78 +431,39 @@ class RunWorker:
                 return
             await session.commit()
 
-    async def _mark_interrupted(
+    async def _record_run_terminal(
         self,
-        run_id: int,
+        run: StrategyRun,
         *,
-        claim_token: str,
-        error_code: str,
-        error_message: str,
+        runs: RunRepository,
+        persist_run: Callable[[StrategyRun], Awaitable[bool]],
+        reason: str,
+        aborted: bool,
     ) -> None:
-        await self._finalize_execution(
-            run_id,
-            claim_token=claim_token,
-            aborted=False,
-            job_status=RunJobStatus.INTERRUPTED,
-            error_code=error_code,
-            error_message=error_message,
+        """Persist the terminal run state and close its still-running step."""
+
+        async def persist_if_owned(stored_run: StrategyRun) -> None:
+            if not await persist_run(stored_run):
+                raise RunAbortError(stored_run.run_id)
+
+        await record_terminal_run(
+            run,
+            reason=reason,
+            recorder=terminal_recorder(
+                run,
+                run_repo=runs,
+                persist_run=persist_if_owned,
+            ),
+            aborted=aborted,
+            # The fenced save happens inside fail_stage, exactly once.
+            skip_states=SKIP_NO_STATE,
         )
-
-    async def _record_run_abort(
-        self,
-        run: StrategyRun,
-        *,
-        runs: RunRepository,
-        session: AsyncSession,
-        persist_run: Callable[[StrategyRun], Awaitable[bool]],
-        reason: str,
-    ) -> None:
-        """Persist cancellation and close every still-running trace step."""
-
-        async def persist_and_return(stored_run: StrategyRun) -> StrategyRun:
-            if not await persist_run(stored_run):
-                raise RunAbortError(stored_run.run_id)
-            return stored_run
-
-        previous_state = run.current_state.value
-        run.abort()
-        recorder = RunTraceSupport(
-            run_repo=runs,
-            committer=None,
-            snapshot_publisher=None,
-        ).make_recorder(run, persist_run=persist_and_return)
-        await recorder.fail_stage(previous_state, f"运行已中止：{reason}")
-
-    async def _record_run_failure(
-        self,
-        run: StrategyRun,
-        *,
-        runs: RunRepository,
-        session: AsyncSession,
-        persist_run: Callable[[StrategyRun], Awaitable[bool]],
-        reason: str,
-    ) -> None:
-        """Persist a worker-level failure on the stage that was executing."""
-
-        async def persist_and_return(stored_run: StrategyRun) -> StrategyRun:
-            if not await persist_run(stored_run):
-                raise RunAbortError(stored_run.run_id)
-            return stored_run
-
-        previous_state = run.current_state.value
-        run.fail(reason)
-        recorder = RunTraceSupport(
-            run_repo=runs,
-            committer=None,
-            snapshot_publisher=None,
-        ).make_recorder(run, persist_run=persist_and_return)
-        await recorder.fail_stage(previous_state, f"运行失败：{reason}")
 
     async def _heartbeat_loop(
         self,
         run_id: int,
         claim_token: str,
-        heartbeat_failed: asyncio.Event | None = None,
+        heartbeat_failed: asyncio.Event,
     ) -> None:
         while True:
             await asyncio.sleep(self._heartbeat_seconds)
@@ -526,16 +478,12 @@ class RunWorker:
                     )
                     await session.commit()
                     if job is None:
-                        if heartbeat_failed is not None:
-                            heartbeat_failed.set()
-                        self._abort_registry.abort(run_id, "worker_lease_lost")
+                        heartbeat_failed.set()
+                        self._abort_registry.abort(run_id)
                         return
                     if job.status is RunJobStatus.CANCEL_REQUESTED:
-                        if heartbeat_failed is not None:
-                            heartbeat_failed.set()
-                        self._abort_registry.abort(
-                            run_id, job.cancel_reason or "user_requested"
-                        )
+                        heartbeat_failed.set()
+                        self._abort_registry.abort(run_id)
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -543,22 +491,6 @@ class RunWorker:
                     "run worker heartbeat failed",
                     extra={"run_id": run_id},
                 )
-                if heartbeat_failed is not None:
-                    heartbeat_failed.set()
-                self._abort_registry.abort(run_id, "worker_heartbeat_failed")
+                heartbeat_failed.set()
+                self._abort_registry.abort(run_id)
                 return
-
-
-def build_run_worker(
-    *,
-    session_factory: async_sessionmaker[AsyncSession],
-    executor_factory: Callable[[AsyncSession], RunExecutor],
-    abort_registry: ActiveRunAbortRegistry,
-    worker_id: str | None = None,
-) -> RunWorker:
-    return RunWorker(
-        session_factory=session_factory,
-        executor_factory=executor_factory,
-        abort_registry=abort_registry,
-        worker_id=worker_id,
-    )

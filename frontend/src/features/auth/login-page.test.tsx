@@ -16,10 +16,8 @@ function renderLogin(identityInitialized: boolean) {
   const auth: AuthContextValue = {
     authenticated: false,
     identityInitialized,
-    username: null,
     csrfToken: null,
     loading: false,
-    refresh: vi.fn().mockResolvedValue(undefined),
     login: vi.fn().mockResolvedValue(undefined),
     logout: vi.fn().mockResolvedValue(undefined),
   };

@@ -70,12 +70,13 @@ _AUDITED_ACTIONS: tuple[tuple[str, str, str], ...] = (
     ("PUT", "/api/aniu/schedules/", "schedule.update"),
     ("POST", "/api/aniu/runs/", "run.action"),
 )
+_AUDITED_ACTIONS_BY_PREFIX_LENGTH = tuple(
+    sorted(_AUDITED_ACTIONS, key=lambda item: len(item[1]), reverse=True)
+)
 
 
 def _audit_event(method: str, path: str) -> str | None:
-    for expected_method, prefix, event_type in sorted(
-        _AUDITED_ACTIONS, key=lambda item: len(item[1]), reverse=True
-    ):
+    for expected_method, prefix, event_type in _AUDITED_ACTIONS_BY_PREFIX_LENGTH:
         if method == expected_method and (path == prefix or path.startswith(prefix)):
             return event_type
     return None
@@ -86,6 +87,11 @@ async def _recover_stale_run_jobs(
 ) -> None:
     """Fail orphan or expired RUNNING runs before starting the local worker."""
 
+    from backend.business.runs.failure import (
+        SKIP_NO_STATE,
+        record_terminal_run,
+        terminal_recorder,
+    )
     from backend.business.runs.job import ACTIVE_JOB_STATUSES, RunJobStatus
     from backend.infra.repositories.run_job_repo import RunJobRepository
 
@@ -121,8 +127,14 @@ async def _recover_stale_run_jobs(
                         "error_code": "expired_run_lease",
                     },
                 )
-                zombie.fail(reason)
-                await run_repo.save(zombie)
+                await record_terminal_run(
+                    zombie,
+                    reason=reason,
+                    recorder=terminal_recorder(zombie, run_repo=run_repo),
+                    aborted=False,
+                    # A recovered RUNNING run may already sit in Failed.
+                    skip_states=SKIP_NO_STATE,
+                )
                 terminal = await job_repo.mark_terminal(
                     zombie.run_id,
                     status=RunJobStatus.INTERRUPTED,
@@ -145,8 +157,13 @@ async def _recover_stale_run_jobs(
                     "error_code": "orphan_running_run",
                 },
             )
-            zombie.fail(reason)
-            await run_repo.save(zombie)
+            await record_terminal_run(
+                zombie,
+                reason=reason,
+                recorder=terminal_recorder(zombie, run_repo=run_repo),
+                aborted=False,
+                skip_states=SKIP_NO_STATE,
+            )
             failed_any = True
         if failed_any:
             await session.commit()
@@ -193,9 +210,9 @@ async def _initialize_runtime(application: FastAPI, config: RuntimeConfig) -> No
         build_memory_dream_handler,
     )
     from backend.infra.workers.memory_dream_worker import MemoryDreamWorker
-    from backend.infra.workers.run_worker import build_run_worker
+    from backend.infra.workers.run_worker import RunWorker
 
-    run_worker = build_run_worker(
+    run_worker = RunWorker(
         session_factory=session_factory,
         executor_factory=runtime.run_executor,
         abort_registry=runtime.abort_registry,
@@ -232,7 +249,7 @@ async def _initialize_runtime(application: FastAPI, config: RuntimeConfig) -> No
 
     async with session_factory() as session:
         schedules_to_sync = await ScheduleRepository(session).list_schedules()
-        settings_repo = SettingsRepository(session)
+        settings_repo = SettingsRepository(session, secret_codec=runtime.secret_codec)
         settings_record = await settings_repo.get()
         if settings_record is None:
             await settings_repo.save(
@@ -325,7 +342,7 @@ def create_app(config: RuntimeConfig | None = None) -> FastAPI:
     application = FastAPI(
         title="Aniu",
         description="基于股票交易的可进化智能体系统",
-        version="1.0.3",
+        version="1.0.4",
         lifespan=_lifespan(resolved),
     )
     application.state.runtime = AppRuntime(config=resolved)
@@ -348,7 +365,8 @@ def create_app(config: RuntimeConfig | None = None) -> FastAPI:
         request.state.request_id = request_id[:128]
         response = await call_next(request)
         assert isinstance(response, Response)
-        event_type = _audit_event(request.method.upper(), request.url.path)
+        method = request.method.upper()
+        event_type = _audit_event(method, request.url.path)
         session_factory = request.app.state.runtime.session_factory
         if event_type is not None and session_factory is not None:
             try:
@@ -358,13 +376,12 @@ def create_app(config: RuntimeConfig | None = None) -> FastAPI:
                     await AuditLogRepository(audit_session).append(
                         AuditRecord(
                             event_type=event_type,
-                            method=request.method.upper(),
+                            method=method,
                             path=request.url.path,
                             resource_id=(
                                 request.path_params.get("run_id")
                                 or request.path_params.get("schedule_id")
                                 or request.path_params.get("channel_id")
-                                or request.path_params.get("profile_id")
                             ),
                             actor_name=(
                                 None if identity is None else identity.username

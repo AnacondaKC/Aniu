@@ -5,7 +5,6 @@ from backend.business.runs.callbacks import _slim_result_data
 
 def test_slim_result_data_drops_activity_and_content_duplicates() -> None:
     payload = {
-        "tool_activity": [{"tool_name": "query_market_data", "content": "巨大输出"}],
         "run_content": "完整 Markdown 运行报告正文",
         "content": "重复报告正文",
         "run_summary": "一句话摘要",

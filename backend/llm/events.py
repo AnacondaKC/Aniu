@@ -6,26 +6,14 @@ Upstream inspiration: @earendil-works/pi-ai 0.82.1 (MIT).
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 
 from backend.llm.contracts import (
     AssistantMessage,
-    LLMToolCall,
     ModelProtocol,
     StopReason,
 )
-
-
-@dataclass(frozen=True, slots=True)
-class StreamStarted:
-    protocol: ModelProtocol
-    model: str
-
-
-@dataclass(frozen=True, slots=True)
-class TextStarted:
-    content_index: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,45 +23,9 @@ class TextDelta:
 
 
 @dataclass(frozen=True, slots=True)
-class TextEnded:
-    content: str
-    content_index: int = 0
-
-
-@dataclass(frozen=True, slots=True)
-class ReasoningStarted:
-    content_index: int
-
-
-@dataclass(frozen=True, slots=True)
 class ReasoningDelta:
     delta: str
     content_index: int = 0
-
-
-@dataclass(frozen=True, slots=True)
-class ReasoningEnded:
-    content: str
-    content_index: int = 0
-
-
-@dataclass(frozen=True, slots=True)
-class ToolCallStarted:
-    content_index: int
-    tool_call_id: str
-    tool_name: str
-
-
-@dataclass(frozen=True, slots=True)
-class ToolCallDelta:
-    content_index: int
-    delta: str
-
-
-@dataclass(frozen=True, slots=True)
-class ToolCallEnded:
-    content_index: int
-    tool_call: LLMToolCall
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,26 +39,28 @@ class Failed:
     message: AssistantMessage
 
 
-LLMEvent = (
-    StreamStarted
-    | TextStarted
-    | TextDelta
-    | TextEnded
-    | ReasoningStarted
-    | ReasoningDelta
-    | ReasoningEnded
-    | ToolCallStarted
-    | ToolCallDelta
-    | ToolCallEnded
-    | Completed
-    | Failed
-)
+LLMEvent = TextDelta | ReasoningDelta | Completed | Failed
 
 _TERMINAL = Completed | Failed
 
 
-class LLMStreamClosedError(RuntimeError):
-    """Raised when a consumer closes a stream before a terminal provider event."""
+async def consume_stream(
+    stream: AsyncIterable[LLMEvent],
+    on_text_delta: Callable[[str], Awaitable[None]] | None,
+    on_reasoning_delta: Callable[[str], Awaitable[None]] | None,
+) -> AssistantMessage:
+    """Forward deltas to their handlers and return the terminal message."""
+
+    async for event in stream:
+        if isinstance(event, TextDelta) and on_text_delta is not None:
+            await on_text_delta(event.delta)
+        elif isinstance(event, ReasoningDelta) and on_reasoning_delta is not None:
+            await on_reasoning_delta(event.delta)
+        elif isinstance(event, Completed):
+            return event.message
+        elif isinstance(event, Failed):
+            raise event.error
+    raise RuntimeError("LLM stream ended without a terminal event")
 
 
 class AssistantMessageEventStream:
@@ -158,7 +112,7 @@ class AssistantMessageEventStream:
 
     async def aclose(self) -> None:
         if not self._result.done():
-            error = LLMStreamClosedError("LLM event stream closed before completion")
+            error = RuntimeError("LLM event stream closed before completion")
             message = self._terminal_message(
                 StopReason.ABORTED,
                 str(error),
@@ -216,9 +170,7 @@ class AssistantMessageEventStream:
         if self._result.done():
             return
         if producer.cancelled():
-            error: Exception = LLMStreamClosedError(
-                "LLM event stream producer was cancelled"
-            )
+            error: Exception = RuntimeError("LLM event stream producer was cancelled")
             stop_reason = StopReason.ABORTED
         else:
             producer_error = producer.exception()
@@ -251,15 +203,7 @@ __all__ = [
     "Completed",
     "Failed",
     "LLMEvent",
-    "LLMStreamClosedError",
     "ReasoningDelta",
-    "ReasoningEnded",
-    "ReasoningStarted",
-    "StreamStarted",
     "TextDelta",
-    "TextEnded",
-    "TextStarted",
-    "ToolCallDelta",
-    "ToolCallEnded",
-    "ToolCallStarted",
+    "consume_stream",
 ]

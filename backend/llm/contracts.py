@@ -6,7 +6,6 @@ Upstream inspiration: @earendil-works/pi-ai 0.82.1 (MIT).
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Literal, NotRequired, TypedDict
 
@@ -98,7 +97,6 @@ class ToolResultMessage(TypedDict):
 
 LLMChatMessage = SystemMessage | UserMessage | AssistantInputMessage | ToolResultMessage
 ChatMessage = LLMChatMessage
-ToolCall = LLMToolCall
 ToolDefinition = LLMToolDefinition
 
 
@@ -127,6 +125,16 @@ class ToolCallContent:
 AssistantContent = TextContent | ThinkingContent | ToolCallContent
 
 
+def tool_call_content(call: LLMToolCall) -> ToolCallContent:
+    """Project a wire-format tool call onto its assistant content block."""
+
+    return ToolCallContent(
+        id=call["id"],
+        name=call["name"],
+        arguments=call["arguments"],
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class AssistantMessage:
     protocol: ModelProtocol
@@ -134,7 +142,6 @@ class AssistantMessage:
     content: tuple[AssistantContent, ...]
     usage: Usage = field(default_factory=Usage)
     stop_reason: StopReason = StopReason.STOP
-    timestamp: datetime = field(default_factory=lambda: datetime.now(tz=UTC))
     response_id: str | None = None
     response_model: str | None = None
     reasoning_details: tuple[ProviderJsonObject, ...] = ()
@@ -207,10 +214,10 @@ def chat_response_from_assistant(message: AssistantMessage) -> ChatResponse:
     )
 
 
-def _normalize_tool_calls(value: object) -> list[ToolCall]:
+def _normalize_tool_calls(value: object) -> list[LLMToolCall]:
     if not isinstance(value, list):
         raise ValueError("chat response tool_calls must be a list")
-    tool_calls: list[ToolCall] = []
+    tool_calls: list[LLMToolCall] = []
     for raw_call in value:
         if not isinstance(raw_call, dict):
             raise ValueError("chat response tool call must be an object")
@@ -232,7 +239,7 @@ def _normalize_tool_calls(value: object) -> list[ToolCall]:
         if not isinstance(sanitized, dict):
             raise ValueError("chat response tool call arguments must be an object")
         tool_calls.append(
-            ToolCall(id=call_id.strip(), name=name.strip(), arguments=sanitized)
+            LLMToolCall(id=call_id.strip(), name=name.strip(), arguments=sanitized)
         )
     return tool_calls
 

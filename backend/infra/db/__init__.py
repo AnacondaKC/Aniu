@@ -8,7 +8,6 @@ from backend.infra.db.models import (
     StrategyScheduleModel,
 )
 from backend.infra.db.session import (
-    DEFAULT_SQLITE_PATH,
     build_database_url,
     create_engine,
     create_session_factory,
@@ -18,7 +17,6 @@ from backend.infra.db.session import (
 __all__ = [
     "AppSettingsModel",
     "Base",
-    "DEFAULT_SQLITE_PATH",
     "SecretStoreModel",
     "StrategyScheduleModel",
     "StrategyRunModel",

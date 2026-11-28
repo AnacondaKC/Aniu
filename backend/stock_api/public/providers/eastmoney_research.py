@@ -18,16 +18,18 @@ from backend.stock_api.public.contracts import (
     StockReportsRequest,
     ValuationRequest,
     symbol_code,
-    symbol_market,
 )
 from backend.stock_api.public.errors import NoStockData, UpstreamUnavailable
 from backend.stock_api.public.providers.base import (
+    EASTMONEY_REFERER,
     FixedPublicAdapter,
     build_url,
+    eastmoney_secid,
+    eastmoney_secucode,
     public_headers,
+    record,
 )
 
-_EASTMONEY_REFERER = "https://data.eastmoney.com/"
 _F10_REPORTS: dict[str, tuple[str, str | None, int]] = {
     "fundamentals.financials.latest": (
         "RPT_PCF10_FINANCEMAINFINADATA",
@@ -181,13 +183,12 @@ class EastMoneyF10Adapter(FixedPublicAdapter):
             operation=request.operation,
             endpoint=f"em_{request.category}_reports",
             url=build_url("https://reportapi.eastmoney.com", "/report/jg", params),
-            parameters=params,
             timeout_seconds=timeout_seconds,
             cancellation_token=cancellation_token,
-            headers=public_headers(referer=_EASTMONEY_REFERER),
+            headers=public_headers(referer=EASTMONEY_REFERER),
             lane="eastmoney_f10",
         )
-        root = _record(payload, "东方财富市场研报")
+        root = record(payload, "东方财富市场研报")
         rows = root.get("data")
         if not isinstance(rows, list):
             raise UpstreamUnavailable("东方财富市场研报响应缺少列表。")
@@ -242,7 +243,7 @@ class EastMoneyF10Adapter(FixedPublicAdapter):
             "page_index": request.page,
             "page_size": request.limit,
             "client_source": "web",
-            "stock_list": f"{_market_id(request.symbol)}.{code}",
+            "stock_list": eastmoney_secid(request.symbol),
             "type": "A",
         }
         payload = await self._json(
@@ -251,14 +252,13 @@ class EastMoneyF10Adapter(FixedPublicAdapter):
             url=build_url(
                 "https://np-areport-pc.eastmoney.com", "/api/security/rep", params
             ),
-            parameters=params,
             timeout_seconds=timeout_seconds,
             cancellation_token=cancellation_token,
-            headers=public_headers(referer=_EASTMONEY_REFERER),
+            headers=public_headers(referer=EASTMONEY_REFERER),
             lane="eastmoney_f10",
         )
-        root = _record(payload, "东方财富个股研报")
-        data = _record(root.get("data"), "东方财富个股研报")
+        root = record(payload, "东方财富个股研报")
+        data = record(root.get("data"), "东方财富个股研报")
         values = data.get("list")
         if not isinstance(values, list):
             raise UpstreamUnavailable("东方财富个股研报响应缺少列表。")
@@ -342,7 +342,6 @@ class EastMoneyF10Adapter(FixedPublicAdapter):
         timeout_seconds: float,
         cancellation_token: AbortSignal | None,
     ) -> object:
-        code = symbol_code(symbol)
         params = {
             "reportName": "RPT_WEB_RESPREDICT",
             "columns": "ALL",
@@ -350,7 +349,7 @@ class EastMoneyF10Adapter(FixedPublicAdapter):
             "pageSize": 1,
             "source": "WEB",
             "client": "WEB",
-            "filter": f'(SECUCODE="{code}.{symbol_market(symbol)}")',
+            "filter": f'(SECUCODE="{eastmoney_secucode(symbol)}")',
         }
         payload = await self._json(
             operation=operation,
@@ -360,10 +359,9 @@ class EastMoneyF10Adapter(FixedPublicAdapter):
                 "/securities/api/data/v1/get",
                 params,
             ),
-            parameters={"stock_code": code},
             timeout_seconds=timeout_seconds,
             cancellation_token=cancellation_token,
-            headers=public_headers(referer=_EASTMONEY_REFERER),
+            headers=public_headers(referer=EASTMONEY_REFERER),
             lane="eastmoney_f10",
         )
         result = _datacenter_result(payload, "RPT_WEB_RESPREDICT")
@@ -386,11 +384,10 @@ class EastMoneyF10Adapter(FixedPublicAdapter):
         cancellation_token: AbortSignal | None,
     ) -> object:
         report_name, sort_column, sort_type = descriptor
-        code = symbol_code(symbol)
         params: dict[str, object] = {
             "reportName": report_name,
             "columns": "ALL",
-            "filter": f'(SECUCODE="{code}.{symbol_market(symbol)}")',
+            "filter": f'(SECUCODE="{eastmoney_secucode(symbol)}")',
             "pageNumber": page,
             "pageSize": limit,
             "source": "HSF10",
@@ -406,10 +403,9 @@ class EastMoneyF10Adapter(FixedPublicAdapter):
                 "/securities/api/data/v1/get",
                 params,
             ),
-            parameters={"stock_code": code, "page": page, "limit": limit},
             timeout_seconds=timeout_seconds,
             cancellation_token=cancellation_token,
-            headers=public_headers(referer=_EASTMONEY_REFERER),
+            headers=public_headers(referer=EASTMONEY_REFERER),
             lane="eastmoney_f10",
         )
         result = _datacenter_result(payload, endpoint)
@@ -448,15 +444,14 @@ class EastMoneyF10Adapter(FixedPublicAdapter):
                 url=build_url(
                     "https://reportapi.eastmoney.com", "/report/list", params
                 ),
-                parameters=params,
                 timeout_seconds=timeout_seconds,
                 cancellation_token=cancellation_token,
-                headers=public_headers(referer=_EASTMONEY_REFERER),
+                headers=public_headers(referer=EASTMONEY_REFERER),
                 lane="eastmoney_f10",
             )
         except UpstreamUnavailable:
             return {}
-        root = _record(payload, "东方财富研报目录")
+        root = record(payload, "东方财富研报目录")
         rows = root.get("data")
         if not isinstance(rows, list):
             return {}
@@ -550,17 +545,16 @@ class EastMoneyF10Adapter(FixedPublicAdapter):
             url=build_url(
                 "https://np-creport-pc.eastmoney.com", "/api/content/rep", params
             ),
-            parameters={"art_code": art_code},
             timeout_seconds=timeout_seconds,
             cancellation_token=cancellation_token,
-            headers=public_headers(referer=_EASTMONEY_REFERER),
+            headers=public_headers(referer=EASTMONEY_REFERER),
             lane="eastmoney_f10",
         )
-        root = _record(payload, "东方财富研报正文")
+        root = record(payload, "东方财富研报正文")
         data = root.get("data")
         if data is None:
             return {"found": False, "stock_codes": [], "content": "", "attach_url": ""}
-        detail = _record(data, "东方财富研报正文")
+        detail = record(data, "东方财富研报正文")
         content = str(detail.get("notice_content") or "")
         truncated = (
             content_max_characters is not None and len(content) > content_max_characters
@@ -596,18 +590,8 @@ class EastMoneyF10Adapter(FixedPublicAdapter):
         }
 
 
-def _market_id(symbol: str) -> int:
-    return 1 if symbol_market(symbol) == "SH" else 0
-
-
-def _record(value: object, label: str) -> dict[str, object]:
-    if not isinstance(value, dict):
-        raise UpstreamUnavailable(f"{label}响应无效。")
-    return value
-
-
 def _datacenter_result(value: object, label: str) -> dict[str, object]:
-    root = _record(value, label)
+    root = record(value, label)
     if root.get("success") is not True or root.get("code") not in {0, "0", None}:
         message = root.get("message") or root.get("msg") or "未知错误"
         raise UpstreamUnavailable(f"{label}业务请求失败：{message}。")

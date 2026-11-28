@@ -58,12 +58,5 @@ class ModelSelectionResolver:
             if (profile := profiles.get(selected.channel_profile_id)) is not None
         }
 
-    async def resolve_selected(
-        self, selected_model_id: int | None
-    ) -> ResolvedModel | None:
-        if selected_model_id is None:
-            return None
-        return (await self.resolve_many({selected_model_id})).get(selected_model_id)
-
 
 __all__ = ["ModelSelectionResolver", "ResolvedModel"]

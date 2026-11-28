@@ -82,9 +82,7 @@ class AccountAppService:
     ) -> AccountRefreshResultDTO:
         if not self._refresh_gate.allow():
             raise AccountRefreshThrottledError("10 秒内只能刷新一次，请稍后重试。")
-        clear_read_cache = getattr(self._portfolio_client, "clear_read_cache", None)
-        if callable(clear_read_cache):
-            clear_read_cache()
+        self._portfolio_client.clear_read_cache()
         now = datetime.now(tz=UTC)
 
         try:

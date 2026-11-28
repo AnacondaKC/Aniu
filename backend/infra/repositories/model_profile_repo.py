@@ -60,6 +60,7 @@ class ModelProfileRepository:
         models = list((await self._session.scalars(statement)).all())
         secrets = await self._secret_store.value_map(
             "model_profile",
+            {str(profile_id) for profile_id in profile_ids},
             ignore_invalid=False,
         )
         return {

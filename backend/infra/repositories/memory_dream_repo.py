@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.business.dreams import DREAM_TASK_TYPE, DreamStatus, MemoryDream
 from backend.infra.db.models import MemoryDreamModel, TaskLeaseModel
+from backend.infra.repositories.datetime_codec import format_datetime
 from backend.infra.repositories.task_numbering import next_task_id
 
 
@@ -57,8 +58,8 @@ class MemoryDreamRepository:
         model.result = dream.result
         model.failure_reason = dream.failure_reason
         model.created_at = dream.created_at.isoformat()
-        model.started_at = _serialize_datetime(dream.started_at)
-        model.completed_at = _serialize_datetime(dream.completed_at)
+        model.started_at = format_datetime(dream.started_at)
+        model.completed_at = format_datetime(dream.completed_at)
         await self._session.flush()
         return _to_domain(model)
 
@@ -92,8 +93,8 @@ class MemoryDreamRepository:
                 result=dream.result,
                 failure_reason=dream.failure_reason,
                 created_at=dream.created_at.isoformat(),
-                started_at=_serialize_datetime(dream.started_at),
-                completed_at=_serialize_datetime(dream.completed_at),
+                started_at=format_datetime(dream.started_at),
+                completed_at=format_datetime(dream.completed_at),
             )
         )
         await self._session.flush()
@@ -136,10 +137,6 @@ class MemoryDreamRepository:
         return [_to_domain(model) for model in models]
 
 
-def _serialize_datetime(value: datetime | None) -> str | None:
-    return None if value is None else value.isoformat()
-
-
 def _to_model(dream: MemoryDream) -> MemoryDreamModel:
     return MemoryDreamModel(
         id=dream.task_id,
@@ -148,8 +145,8 @@ def _to_model(dream: MemoryDream) -> MemoryDreamModel:
         result=dream.result,
         failure_reason=dream.failure_reason,
         created_at=dream.created_at.isoformat(),
-        started_at=_serialize_datetime(dream.started_at),
-        completed_at=_serialize_datetime(dream.completed_at),
+        started_at=format_datetime(dream.started_at),
+        completed_at=format_datetime(dream.completed_at),
     )
 
 

@@ -17,6 +17,9 @@ from backend.business.shared import ServiceIntegrationError
 
 
 class FakePortfolioClient:
+    def clear_read_cache(self) -> None:
+        return None
+
     async def get_account_snapshot(self) -> AccountSnapshot:
         return AccountSnapshot(
             total_asset=100000.0,
@@ -75,9 +78,6 @@ class FakeAccountCacheRepo:
         self.orders: list[PortfolioOrderSnapshot] = []
         self.snapshot_reads = 0
         self.requested_order_limit: int | None = None
-
-    async def get_state(self) -> AccountCacheState | None:
-        return self.state
 
     async def get_account_snapshot(self) -> AccountSnapshot | None:
         self.snapshot_reads += 1

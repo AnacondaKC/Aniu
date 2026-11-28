@@ -24,7 +24,7 @@ from backend.infra.repositories import (
     SelectedModelRepository,
     SettingsRepository,
 )
-from backend.infra.workers.run_worker import build_run_worker
+from backend.infra.workers.run_worker import RunWorker
 from backend.llm import ModelCatalogItem, ModelProtocol
 from backend.main import app
 from backend.stock_api import MxClients
@@ -43,6 +43,9 @@ async def authenticate_api_client(client: AsyncClient) -> None:
 
 class DisabledJobRunner:
     """No-op schedule runner for API tests that do not assert scheduler side effects."""
+
+    async def sync_memory_dream_job(self, schedule_time: str = "00:30") -> None:
+        del schedule_time
 
     async def sync_schedule(self, schedule: object) -> None:
         del schedule
@@ -66,6 +69,10 @@ class FakeJobRunner:
     def __init__(self, session_factory) -> None:
         self._session_factory = session_factory
         self.synced: list[int] = []
+        self.synced_dream_times: list[str] = []
+
+    async def sync_memory_dream_job(self, schedule_time: str) -> None:
+        self.synced_dream_times.append(schedule_time)
 
     async def sync_schedule(self, schedule) -> None:
         async with self._session_factory() as session:
@@ -255,7 +262,7 @@ async def run_api_client(session_factory) -> AsyncIterator[AsyncClient]:
     app.state.runtime.llm_client = FakeLLMClient()  # type: ignore[assignment]
     app.state.runtime.model_connectivity_tester = object()
     app.state.runtime.job_runner = DisabledJobRunner()
-    run_worker = build_run_worker(
+    run_worker = RunWorker(
         session_factory=session_factory,
         executor_factory=app.state.runtime.run_executor,
         abort_registry=app.state.runtime.abort_registry,

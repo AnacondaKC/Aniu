@@ -5,6 +5,7 @@ import { toast } from "sonner";
 
 import { useAuth } from "@/features/auth/auth-context";
 import { setupIdentity } from "@/lib/api";
+import { getErrorMessage } from "@/lib/format";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
@@ -43,8 +44,7 @@ export function LoginPage() {
       }
       void navigate(nextPath, { replace: true });
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Token 无效";
-      toast.error(message);
+      toast.error(getErrorMessage(error, "Token 无效"));
     } finally {
       setPending(false);
     }

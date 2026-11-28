@@ -42,11 +42,10 @@ def test_large_trace_drops_only_unused_tool_results() -> None:
         "参数中的同名字段必须保留"
     )
     assert "result" not in projected_steps[0]["data"]
-    assert payload["stages"][0]["steps"][0]["data"]["result"]
-    assert projected is not payload
+    assert projected is payload
 
 
-def test_small_trace_is_not_mutated() -> None:
+def test_empty_trace_is_returned_unchanged() -> None:
     payload: dict[str, object] = {
         "schema_version": 2,
         "event_seq": 0,
@@ -57,5 +56,4 @@ def test_small_trace_is_not_mutated() -> None:
 
     projected = bound_trace_payload(payload)
 
-    assert projected == payload
-    assert projected is not payload
+    assert projected is payload

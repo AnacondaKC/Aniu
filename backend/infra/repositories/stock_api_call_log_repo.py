@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import cast
 
@@ -18,54 +17,41 @@ from backend.business.stock_api_logs.catalog import (
 from backend.business.stock_api_logs.models import (
     StockApiCallLog,
     StockApiCallLogSummary,
+    StockApiToolCall,
 )
 from backend.infra.db.models import StockApiCallLogModel
 
 _AGENT_TOOL_CALL_LOG_SOURCE = "agent_tool"
 
 
-@dataclass(frozen=True, slots=True)
-class StockApiCallLogRecord:
-    tool_source: StockApiToolSource
-    tool_id: str
-    parameters: object
-    status: str
-    duration_ms: int
-    response_characters: int | None = None
-    error_category: str | None = None
-    error_message: str | None = None
-
-
 class StockApiCallLogRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
-    async def append(self, record: StockApiCallLogRecord) -> None:
-        if stock_api_tool_descriptor_by_id(record.tool_source, record.tool_id) is None:
+    async def append(self, call: StockApiToolCall) -> None:
+        if stock_api_tool_descriptor_by_id(call.tool_source, call.tool_id) is None:
             raise ValueError("unsupported data-interface tool log")
         log = StockApiCallLogModel(
             source=_AGENT_TOOL_CALL_LOG_SOURCE,
-            provider=record.tool_source,
-            operation_id=record.tool_id,
+            provider=call.tool_source,
+            operation_id=call.tool_id,
             parameters_json=json.dumps(
-                record.parameters,
+                call.parameters,
                 ensure_ascii=False,
                 separators=(",", ":"),
                 default=str,
             ),
-            status=record.status,
-            duration_ms=max(0, record.duration_ms),
+            status=call.status,
+            duration_ms=max(0, call.duration_ms),
             response_characters=(
-                max(0, record.response_characters)
-                if record.response_characters is not None
+                max(0, call.response_characters)
+                if call.response_characters is not None
                 else None
             ),
             error_category=(
-                (record.error_category or "unknown")
-                if record.status == "failed"
-                else None
+                (call.error_category or "unknown") if call.status == "failed" else None
             ),
-            error_message=record.error_message,
+            error_message=call.error_message,
         )
         self._session.add(log)
         await self._session.flush()
@@ -151,4 +137,4 @@ def _to_model(row: StockApiCallLogModel) -> StockApiCallLog:
     )
 
 
-__all__ = ["StockApiCallLogRecord", "StockApiCallLogRepository"]
+__all__ = ["StockApiCallLogRepository"]

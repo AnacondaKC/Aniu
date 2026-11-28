@@ -3,14 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import date, datetime
 from enum import StrEnum
 
+from backend.business.shared import utc_now
+
 DREAM_TASK_TYPE = 4
-
-
-def utc_now() -> datetime:
-    return datetime.now(tz=UTC)
 
 
 class DreamStatus(StrEnum):

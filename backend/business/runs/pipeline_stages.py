@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from zoneinfo import ZoneInfo
 
 from backend.business.shared.enums import RunState
+
+MARKET_TIMEZONE = ZoneInfo("Asia/Shanghai")
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,16 +43,15 @@ _BY_TRACE_KEY = {stage.trace_key: stage for stage in PIPELINE}
 TRACE_STAGE_META = {
     stage.trace_key: (stage.title, stage.description) for stage in PIPELINE
 }
+_BY_STATE_NAME: dict[str, PipelineStage] = {
+    alias: stage for stage in PIPELINE for alias in (stage.state_name, stage.stage_id)
+}
 
 
 def pipeline_stage_for_state_name(stage_name: str) -> PipelineStage | None:
     if not stage_name:
         return None
-    base = stage_name.split(":", 1)[0]
-    for stage in PIPELINE:
-        if base in {stage.state_name, stage.stage_id}:
-            return stage
-    return None
+    return _BY_STATE_NAME.get(stage_name.split(":", 1)[0])
 
 
 def pipeline_stage_for_trace_key(trace_key: str) -> PipelineStage | None:

@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from time import perf_counter
 from typing import Protocol, cast
 
@@ -22,10 +22,9 @@ from backend.business.runs.execution import (
 from backend.business.runs.run_events import RunEventType
 from backend.business.runs.stages.run_stage import RunStage
 from backend.business.runs.stages.summary_stage import SummaryStage
-from backend.business.shared import RunAbortError, ServiceConfigurationError
+from backend.business.shared import RunAbortError, ServiceConfigurationError, utc_now
 from backend.business.shared.enums import RunState, RunStatus
 
-StageOutput = RunReport | SummaryDraft
 MarketSessionOpen = Callable[[datetime], bool]
 NowProvider = Callable[[], datetime]
 MAX_SUMMARY_ATTEMPTS = 2
@@ -49,10 +48,6 @@ class StateCallbacks(Protocol):
         state_name: str,
         state_output: dict[str, object],
         duration_ms: int,
-    ) -> None: ...
-
-    async def on_state_skipped(
-        self, run_id: int, state_name: str, summary: str
     ) -> None: ...
 
     async def on_state_degraded(
@@ -106,7 +101,7 @@ class AniuOrchestrator:
         self._summary_stage = summary_stage or SummaryStage()
         self._abort_signal = abort_signal
         self._market_session_is_open = market_session_is_open
-        self._now_provider = now_provider or (lambda: datetime.now(tz=UTC))
+        self._now_provider = now_provider or utc_now
 
     async def execute(self, run: StrategyRun) -> RunResult:
         started_at = perf_counter()
@@ -162,15 +157,20 @@ class AniuOrchestrator:
         )
         run = context.run
         await self._callbacks.on_state_entered(run.run_id, RunState.RUN.value)
-        return cast(
-            RunReport,
-            await self._execute_stage(
-                run_id=run.run_id,
-                state_name=RunState.RUN,
-                context=context,
-                execute=lambda: self._run_stage.execute(context, runner),
-            ),
+        abort_signal = context.abort_signal
+        if isinstance(abort_signal, RunAbortSignal):
+            abort_signal.throw_if_aborted()
+        started_at = perf_counter()
+        report = await self._run_stage.execute(context, runner)
+        if isinstance(abort_signal, RunAbortSignal):
+            abort_signal.throw_if_aborted()
+        await self._callbacks.on_state_completed(
+            run.run_id,
+            RunState.RUN.value,
+            report.as_payload(),
+            int((perf_counter() - started_at) * 1000),
         )
+        return report
 
     async def _generate_summary(self, context: RunExecutionContext) -> SummaryDraft:
         runtime = self._runtime_for(RunState.SUMMARY.value)
@@ -190,29 +190,6 @@ class AniuOrchestrator:
                 last_error = exc
         assert last_error is not None
         raise last_error
-
-    async def _execute_stage(
-        self,
-        *,
-        run_id: int,
-        state_name: RunState,
-        context: RunExecutionContext,
-        execute: Callable[[], Awaitable[StageOutput]],
-    ) -> StageOutput:
-        abort_signal = context.abort_signal
-        if isinstance(abort_signal, RunAbortSignal):
-            abort_signal.throw_if_aborted()
-        started_at = perf_counter()
-        output = await execute()
-        if isinstance(abort_signal, RunAbortSignal):
-            abort_signal.throw_if_aborted()
-        await self._callbacks.on_state_completed(
-            run_id,
-            state_name.value,
-            output.as_payload(),
-            int((perf_counter() - started_at) * 1000),
-        )
-        return output
 
     def _runtime_for(self, stage_name: str) -> object | None:
         return self._stage_runtimes.get(stage_name, self._llm_runtime)

@@ -7,14 +7,8 @@ import sys
 
 import pytest
 
-from backend.llm import ModelProtocol, ProviderRegistry, default_provider_registry
+from backend.llm import ModelProtocol, ProviderRegistry
 from backend.llm.providers.openai_chat import OpenAIChatDriver
-
-
-def test_default_registry_covers_every_supported_protocol() -> None:
-    registry = default_provider_registry()
-
-    assert registry.protocols() == frozenset(ModelProtocol)
 
 
 def test_default_registry_does_not_eagerly_import_provider_sdks() -> None:

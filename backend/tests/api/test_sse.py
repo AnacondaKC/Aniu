@@ -122,7 +122,8 @@ async def test_sse_not_found_clears_its_subscription_generation() -> None:
     with pytest.raises(HTTPException):
         await stream_run_snapshot(48, request)  # type: ignore[arg-type]
     assert not Runtime.stream_hub.has_subscribers(48)
-    assert Runtime.stream_hub.current_seq(48) == 0
+    resumed = await Runtime.stream_hub.subscribe_run(48)
+    assert resumed.event_seq == 0
 
 
 @pytest.mark.asyncio

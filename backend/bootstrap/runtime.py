@@ -40,13 +40,13 @@ from backend.infra.repositories import (
     ScheduleRepository,
     SelectedModelRepository,
     SettingsRepository,
-    StockApiCallLogRecord,
     StockApiCallLogRepository,
 )
 from backend.infra.repositories.auth_repo import (
     AuthSessionRepository,
     LocalIdentityRepository,
 )
+from backend.infra.security import SecretCodec
 from backend.infra.security.password_hasher import hash_password, verify_password
 from backend.stock_api import MxClients
 from backend.stock_api.public import PublicMarketOverviewQuery, StockMarketDataService
@@ -90,6 +90,9 @@ class AppRuntime:
         repr=False,
     )
     models_dev_catalog: ModelsDevCatalog | None = None
+    secret_codec: SecretCodec = field(default_factory=SecretCodec)
+    _mx_api_key: str | None = field(default=None, init=False, repr=False)
+    _mx_api_key_loaded: bool = field(default=False, init=False, repr=False)
 
     def require_session_factory(self) -> async_sessionmaker[AsyncSession]:
         if self.session_factory is None:
@@ -122,9 +125,18 @@ class AppRuntime:
         return self.mx_http_client
 
     async def _resolve_mx_api_key(self) -> str | None:
+        if self._mx_api_key_loaded:
+            return self._mx_api_key
         async with self.require_session_factory()() as session:
-            settings = await SettingsRepository(session).get()
-            return settings.mx_api_key if settings is not None else None
+            settings = await SettingsRepository(
+                session, secret_codec=self.secret_codec
+            ).get()
+        self._mx_api_key = settings.mx_api_key if settings is not None else None
+        self._mx_api_key_loaded = True
+        return self._mx_api_key
+
+    def invalidate_mx_api_key(self) -> None:
+        self._mx_api_key_loaded = False
 
     async def _record_stock_api_tool_call(self, call: StockApiToolCall) -> None:
         try:
@@ -132,18 +144,7 @@ class AppRuntime:
             # their log commits share one process-local writer gate.
             async with self.stock_api_log_write_lock:
                 async with self.require_session_factory()() as session:
-                    await StockApiCallLogRepository(session).append(
-                        StockApiCallLogRecord(
-                            tool_source=call.tool_source,
-                            tool_id=call.tool_id,
-                            parameters=call.parameters,
-                            status=call.status,
-                            duration_ms=call.duration_ms,
-                            response_characters=call.response_characters,
-                            error_category=call.error_category,
-                            error_message=call.error_message,
-                        )
-                    )
+                    await StockApiCallLogRepository(session).append(call)
                     await session.commit()
         except Exception:
             logger.exception(
@@ -190,17 +191,19 @@ class AppRuntime:
 
     def settings_service(self, session: AsyncSession) -> SettingsService:
         return SettingsService(
-            settings_repo=SettingsRepository(session),
-            model_profile_repo=ModelProfileRepository(session),
+            settings_repo=SettingsRepository(session, secret_codec=self.secret_codec),
+            model_profile_repo=ModelProfileRepository(
+                session, secret_codec=self.secret_codec
+            ),
             selected_model_repo=SelectedModelRepository(session),
             committer=session,
         )
 
     def model_channel_service(self, session: AsyncSession) -> ModelChannelService:
-        profiles = ModelProfileRepository(session)
+        profiles = ModelProfileRepository(session, secret_codec=self.secret_codec)
         selected = SelectedModelRepository(session)
         return ModelChannelService(
-            settings_repo=SettingsRepository(session),
+            settings_repo=SettingsRepository(session, secret_codec=self.secret_codec),
             model_profile_repo=profiles,
             selected_model_repo=selected,
             model_resolver=ModelSelectionResolver(
@@ -232,13 +235,16 @@ class AppRuntime:
         stream_hub = self.require_stream_hub()
         return RunService(
             run_repo=RunRepository(session),
-            settings_repo=SettingsRepository(session),
-            model_profile_repo=ModelProfileRepository(session),
+            settings_repo=SettingsRepository(session, secret_codec=self.secret_codec),
+            model_profile_repo=ModelProfileRepository(
+                session, secret_codec=self.secret_codec
+            ),
             selected_model_repo=SelectedModelRepository(session),
             run_job_repo=RunJobRepository(session),
             abort_registry=self.abort_registry,
             committer=session,
             snapshot_publisher=stream_hub.publish_snapshot,
+            has_subscribers=stream_hub.has_subscribers,
         )
 
     def dream_query_service(self, session: AsyncSession) -> DreamService:
@@ -248,7 +254,7 @@ class AppRuntime:
         )
 
     def dream_service(self, session: AsyncSession) -> DreamService:
-        profiles = ModelProfileRepository(session)
+        profiles = ModelProfileRepository(session, secret_codec=self.secret_codec)
         selected = SelectedModelRepository(session)
         return DreamService(
             repository=MemoryDreamRepository(session),
@@ -259,14 +265,16 @@ class AppRuntime:
                     selected_model_repo=selected,
                     session_factory=self.require_session_factory(),
                 ),
-                settings_repo=SettingsRepository(session),
+                settings_repo=SettingsRepository(
+                    session, secret_codec=self.secret_codec
+                ),
                 session_factory=self.require_session_factory(),
             ),
             committer=session,
         )
 
     def run_executor(self, session: AsyncSession) -> RunExecutor:
-        profiles = ModelProfileRepository(session)
+        profiles = ModelProfileRepository(session, secret_codec=self.secret_codec)
         selected = SelectedModelRepository(session)
         stream_hub = self.require_stream_hub()
         clients = self.require_mx_clients()
@@ -288,6 +296,7 @@ class AppRuntime:
             run_repo=RunRepository(session),
             committer=session,
             snapshot_publisher=stream_hub.publish_snapshot,
+            has_subscribers=stream_hub.has_subscribers,
             trace_step_delta_publisher=stream_hub.publish_trace_step_delta,
             agent_runner_factory=agent_factory,
             market_session_is_open=is_market_session_open,
